@@ -2128,13 +2128,6 @@ var SHOW_INTERVAL = 2.2;   // 每段换色时长（秒）
 var SHOW_WAVE_DUR = 1.6;   // 光浪从树脚扫到树顶的时长（秒）
 var SHOW_BAND = 0.12;      // 过渡软带高度（占树高比例）
 var show = { on:false, keys:[], fromT:null, toT:null, k:0, t:0, waveP:0, frontH:-0.06, pop:0, popped:false, orig:null };
-var SHOW_DUST = (function(){
-  var r = mkRnd(7721), a = [];
-  for (var i = 0; i < 34; i++){
-    a.push({ u: r() * 2 - 1, ph: r(), sp: 0.55 + r() * 0.9, sz: 0.5 + r() * 1.3, tw: r() * TAU });
-  }
-  return a;
-})();
 
 function mixRGB(a, b, t){
   var A = a.split(','), B = b.split(',');
@@ -2255,124 +2248,6 @@ function showTick(dt){
   show.pop = Math.max(0, show.pop - dt * 2.6);
   setAccentVars(mixTheme(show.fromT, show.toT, showProgress()));
 }
-function drawShowWave(tSec){
-  if (!show.on || reduced) return;
-  var wp = show.waveP;
-  if (wp <= 0 || wp >= 1.0001) return;
-  var k = layout.S * (FOCAL / CAM);
-  var cx = layout.cx;
-  var frontH = show.frontH;
-  var yW = layout.baseScreen - frontH * k;
-  var fade = clamp((1.05 - wp) / 0.14, 0, 1) * clamp(wp / 0.05, 0, 1);
-  if (fade <= 0.001) return;
-  var pulse = 0.86 + 0.14 * Math.sin((tSec || 0) * 23);
-  var hc = clamp(frontH, 0, 1);
-  var R = coneR(hc) * k;
-  var rx = Math.max(34, R * 1.10 + 10);
-  var ry = Math.max(8, rx * 0.17);
-  var A = show.fromT, B = show.toT;
-  var waveK = showEase(clamp(wp, 0, 1));
-  var goldC = mixRGB(A.gold, B.gold, waveK);
-  var hiC = mixRGB(A.hi, B.hi, waveK);
-  var i;
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-
-  // 1) 背景柔光晕
-  var haloR = rx * 1.5;
-  var rg = ctx.createRadialGradient(cx, yW, 0, cx, yW, haloR);
-  rg.addColorStop(0, 'rgba(' + goldC + ',' + (0.16 * fade * pulse).toFixed(3) + ')');
-  rg.addColorStop(0.5, 'rgba(' + goldC + ',' + (0.07 * fade * pulse).toFixed(3) + ')');
-  rg.addColorStop(1, 'rgba(' + goldC + ',0)');
-  ctx.save();
-  ctx.translate(cx, yW);
-  ctx.scale(1, (ry * 3.0) / haloR);
-  ctx.fillStyle = rg;
-  ctx.beginPath();
-  ctx.arc(0, 0, haloR, 0, TAU);
-  ctx.fill();
-  ctx.restore();
-
-  // 2) 3D 光环：三层同心透视椭圆描边（宽金晕 / 中金环 / 白色亮芯）
-  var lw1 = Math.max(8, k * 0.040), lw2 = Math.max(3.5, k * 0.013), lw3 = Math.max(1.4, k * 0.005);
-  ctx.beginPath(); ctx.ellipse(cx, yW, rx, ry, 0, 0, TAU);
-  ctx.lineWidth = lw1; ctx.strokeStyle = 'rgba(' + goldC + ',' + (0.10 * fade * pulse).toFixed(3) + ')'; ctx.stroke();
-  ctx.beginPath(); ctx.ellipse(cx, yW, rx, ry, 0, 0, TAU);
-  ctx.lineWidth = lw2; ctx.strokeStyle = 'rgba(' + goldC + ',' + (0.40 * fade * pulse).toFixed(3) + ')'; ctx.stroke();
-  ctx.beginPath(); ctx.ellipse(cx, yW, rx, ry, 0, 0, TAU);
-  ctx.lineWidth = lw3; ctx.strokeStyle = 'rgba(255,252,242,' + (0.85 * fade * pulse).toFixed(3) + ')'; ctx.stroke();
-
-  // 3) 前缘左右两颗星芒
-  var glR = Math.max(9, k * 0.032);
-  ctx.globalAlpha = 0.85 * fade * pulse;
-  ctx.drawImage(spriteLight, cx - rx * 0.86 - glR, yW + ry * 0.12 - glR, glR * 2, glR * 2);
-  ctx.drawImage(spriteLight, cx + rx * 0.86 - glR, yW + ry * 0.12 - glR, glR * 2, glR * 2);
-  // 3b) 光环下缘的闪烁星点
-  for (var si = 0; si < 7; si++){
-    var sa = Math.PI * (0.10 + 0.135 * si);
-    var sxp = cx + Math.cos(sa) * rx;
-    var syp = yW + Math.sin(sa) * ry * 0.96;
-    var stw = 0.45 + 0.55 * Math.abs(Math.sin((tSec || 0) * (4.2 + si * 0.6) + si * 1.7));
-    var sr = Math.max(5, k * 0.014) * (0.7 + 0.5 * stw);
-    ctx.globalAlpha = 0.9 * fade * stw;
-    ctx.drawImage(spriteLight, sxp - sr, syp - sr, sr * 2, sr * 2);
-  }
-
-  // 4) 光环上方的两条横向波浪能量丝带（两端淡出）
-  var ribbonCol = 'rgba(' + hiC + ',';
-  for (var rb = 0; rb < 2; rb++){
-    var phase = rb * 2.1 + (tSec || 0) * (2.3 + rb * 0.7);
-    var amp = Math.max(3.2, ry * 0.36);
-    var pts = 26;
-    var x0 = cx - rx * 0.97, x1 = cx + rx * 0.97;
-    var gline = ctx.createLinearGradient(x0, 0, x1, 0);
-    gline.addColorStop(0, ribbonCol + '0)');
-    gline.addColorStop(0.22, ribbonCol + (0.34 * fade * pulse).toFixed(3) + ')');
-    gline.addColorStop(0.5, ribbonCol + (0.78 * fade * pulse).toFixed(3) + ')');
-    gline.addColorStop(0.78, ribbonCol + (0.34 * fade * pulse).toFixed(3) + ')');
-    gline.addColorStop(1, ribbonCol + '0)');
-    ctx.beginPath();
-    for (var pi = 0; pi <= pts; pi++){
-      var u = pi / pts, xx = x0 + (x1 - x0) * u;
-      var yy = yW + Math.sin(u * 11.3 + phase) * amp + Math.sin(u * 4.7 - phase * 0.6) * amp * 0.45
-               - (1.15 + rb * 0.95) * ry;
-      if (pi === 0) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
-    }
-    ctx.lineWidth = rb ? 1.2 : 1.8;
-    ctx.strokeStyle = gline;
-    ctx.stroke();
-  }
-
-  // 5) 光环下方一层很淡的新主题尾迹
-  var toGold = B.gold;
-  var tr = Math.max(34, rx * 1.0);
-  var trg = ctx.createRadialGradient(cx, yW + ry * 1.3, 0, cx, yW + ry * 1.3, tr);
-  trg.addColorStop(0, 'rgba(' + toGold + ',' + (0.14 * fade).toFixed(3) + ')');
-  trg.addColorStop(0.6, 'rgba(' + toGold + ',' + (0.05 * fade).toFixed(3) + ')');
-  trg.addColorStop(1, 'rgba(' + toGold + ',0)');
-  ctx.save();
-  ctx.translate(cx, yW + ry * 1.6);
-  ctx.scale(1, (k * 0.16) / tr);
-  ctx.fillStyle = trg;
-  ctx.beginPath(); ctx.arc(0, 0, tr, 0, TAU); ctx.fill();
-  ctx.restore();
-
-  // 6) 上升的光尘
-  for (i = 0; i < SHOW_DUST.length; i++){
-    var d = SHOW_DUST[i];
-    var pr = ((tSec || 0) * 0.5 * d.sp + d.ph) % 1;
-    var dxp = cx + d.u * rx * 0.94 + Math.sin((tSec || 0) * 2.2 + d.tw) * 5;
-    var dyp = yW - ry * 0.4 - pr * k * 0.18 + d.u * ry * 0.5;
-    var da = (1 - pr) * (0.5 + 0.5 * Math.sin((tSec || 0) * 5 + d.tw)) * fade * 0.95;
-    if (da <= 0.01) continue;
-    var dr = 4 + d.sz * 7;
-    ctx.globalAlpha = Math.max(0, Math.min(1, da));
-    ctx.drawImage(spriteLight, dxp - dr, dyp - dr, dr * 2, dr * 2);
-  }
-  ctx.restore();
-  ctx.globalAlpha = 1;
-}
-
 function render(dt){
   var tSec = clock;
   if (bgDirty){ bgDirty = false; buildBackground(); }
@@ -2399,7 +2274,6 @@ function render(dt){
   compositeReflection();
   drawGarland(tSec);
   drawOrnaments(tSec);
-  if (show.on) drawShowWave(tSec);
   drawWishStar(tSec, dt);
   drawStar(tSec);
   drawFireworks(dt);
