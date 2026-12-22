@@ -614,13 +614,20 @@ function buildNightBackground(g, T, horizon){
    ============================================================ */
 var P = null;
 var LV = [0.30, 0.48, 0.66, 0.86];
-var NBIN = 24;                        // 3 色调 × 8 级亮度
+var NBIN = 24;                        // 单主题：3 色调 × 8 级亮度
+var SHOW_STEPS = 8;                   // 变色秀：沿树高 8 档混色
+var BIN_TOTAL = NBIN * SHOW_STEPS;    // 变色秀最多 192 桶
 var tw = new Float64Array(16);
-var counts = new Int32Array(NBIN);
-var offs = new Int32Array(NBIN);
-var cursor = new Int32Array(NBIN);
-var binCols = new Array(NBIN);
-var reflCols = new Array(NBIN);
+var counts = new Int32Array(BIN_TOTAL);
+var offs = new Int32Array(BIN_TOTAL);
+var cursor = new Int32Array(BIN_TOTAL);
+var binCols = new Array(BIN_TOTAL);
+var reflCols = new Array(BIN_TOTAL);
+var showPal = (function(){
+  var a = [];
+  for (var s = 0; s < SHOW_STEPS; s++) a.push(['', '', '']);
+  return a;
+})();
 var COL_MUL = [0.62, 1.0, 1.12];
 var lastBinSum = -1;
 
@@ -966,15 +973,45 @@ function treeBodyPath(g){
   g.closePath();
 }
 
+var BODY_STOPS = [[0, 0.16], [0.45, 0.42], [0.86, 0.52], [1, 0.28]];
+function bodyAlphaAt(g){
+  for (var i = 1; i < BODY_STOPS.length; i++){
+    if (g <= BODY_STOPS[i][0]){
+      var a0 = BODY_STOPS[i - 1], a1 = BODY_STOPS[i];
+      return a0[1] + (a1[1] - a0[1]) * (g - a0[0]) / (a1[0] - a0[0]);
+    }
+  }
+  return 0.28;
+}
 function fillBody(g, blurPx){
-  var T = curT();
   var top = layout.cy - 0.5 * layout.S * (FOCAL / CAM);
   var bot = layout.baseScreen;
   var grd = g.createLinearGradient(0, top, 0, bot);
-  grd.addColorStop(0, 'rgba(' + T.body + ',0.16)');
-  grd.addColorStop(0.45, 'rgba(' + T.body + ',0.42)');
-  grd.addColorStop(0.86, 'rgba(' + T.body + ',0.52)');
-  grd.addColorStop(1, 'rgba(' + T.body + ',0.28)');
+  if (show.on && show.fromT && show.toT){
+    var A = show.fromT, B = show.toT;
+    var gF = 1 - show.frontH;
+    var list = [0, 0.45, 0.86, 1,
+                clamp(gF - SHOW_BAND * 0.5, 0, 1),
+                clamp(gF, 0, 1),
+                clamp(gF + SHOW_BAND * 0.5, 0, 1)];
+    list.sort(function(x, y){ return x - y; });
+    var prevG = -1;
+    for (var i = 0; i < list.length; i++){
+      var gg = list[i];
+      if (gg - prevG < 0.002) continue;
+      prevG = gg;
+      var hh = 1 - gg;
+      var f = clamp((show.frontH - hh) / SHOW_BAND + 0.5, 0, 1);
+      f = f * f * (3 - 2 * f);
+      grd.addColorStop(gg, 'rgba(' + mixRGB(A.body, B.body, f) + ',' + bodyAlphaAt(gg).toFixed(3) + ')');
+    }
+  } else {
+    var Tb = THEMES[state.theme];
+    grd.addColorStop(0, 'rgba(' + Tb.body + ',0.16)');
+    grd.addColorStop(0.45, 'rgba(' + Tb.body + ',0.42)');
+    grd.addColorStop(0.86, 'rgba(' + Tb.body + ',0.52)');
+    grd.addColorStop(1, 'rgba(' + Tb.body + ',0.28)');
+  }
   g.fillStyle = grd;
   var soft = ('filter' in g);
   if (soft && blurPx > 0){ try { g.filter = 'blur(' + blurPx + 'px)'; } catch (e){ soft = false; } }
@@ -987,13 +1024,13 @@ function fillBody(g, blurPx){
 function drawTierRims(){
   var k = layout.S * (FOCAL / CAM);
   var cx = layout.cx, cyc = layout.cy;
-  var T = curT();
   var mDim = introActive() ? (intro.phase === 'dark' ? 0.35 : 0.35 + 0.65 * clamp(intro.t / 0.7, 0, 1)) : 1;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   for (var t = 0; t < 5; t++){
     var h = TIER_EDGES[t];
     if (introActive() && intro.phase === 'light' && introReveal(h, intro.t) < 0.5) continue;
+    var T = themeAtH(h);
     var r = tierR(h, t, 0) * 0.99 * k;
     var yc = cyc - (-0.5 + h) * k;
     var a = 0.26 * clamp(state.bright, 0.4, 1.4) * mDim;
@@ -1125,7 +1162,7 @@ function drawMound(){
   var cx = layout.cx, by = layout.baseScreen;
   var rx = coneR(0) * layout.S * (FOCAL / CAM) * 1.22;
   var ry = rx * 0.19;
-  var T = curT();
+  var T = themeAtH(0);
   var mDim = introActive() ? (intro.phase === 'dark' ? 0.35 : 0.35 + 0.65 * clamp(intro.t / 0.7, 0, 1)) : 1;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
@@ -1184,7 +1221,8 @@ function compositeReflection(){
 
 function drawParticles(tSec){
   if (!P) return;
-  var T = curT();
+  var showOn = show.on && show.fromT && show.toT;
+  var T = THEMES[state.theme];
   var cyw = Math.cos(yaw), syw = Math.sin(yaw);
   var cp = Math.cos(pitch), sp = Math.sin(pitch);
   var S = layout.S, cx = layout.cx, cyc = layout.cy, baseY = layout.baseScreen;
@@ -1201,17 +1239,30 @@ function drawParticles(tSec){
   // igniteT 从 3.2 衰减到 0：点火瞬间最亮，随后回到常态
   var br = state.bright * (1 + 0.55 * clamp(igniteT / 3.2, 0, 1));
   if (br > 2.6) br = 2.6;
-  var pal = [T.needle, T.hi, T.gold];
   var introOn = introActive();
   var introDark = introOn && intro.phase === 'dark';
   var introT = intro.t;
-  for (var b = 0; b < NBIN; b++){
-    var cAt = (b / 8) | 0;
-    var a = clamp(((b % 8 + 0.55) / 8) * 1.05 * br * COL_MUL[cAt], 0, 1);
-    binCols[b] = 'rgba(' + pal[cAt] + ',' + a.toFixed(3) + ')';
-    reflCols[b] = 'rgba(' + pal[cAt] + ',' + (a * 0.46).toFixed(3) + ')';
+  if (showOn){
+    for (var s = 0; s < SHOW_STEPS; s++){
+      var fs = s / (SHOW_STEPS - 1);
+      showPal[s][0] = mixRGB(show.fromT.needle, show.toT.needle, fs);
+      showPal[s][1] = mixRGB(show.fromT.hi, show.toT.hi, fs);
+      showPal[s][2] = mixRGB(show.fromT.gold, show.toT.gold, fs);
+    }
+  } else {
+    showPal[0][0] = T.needle; showPal[0][1] = T.hi; showPal[0][2] = T.gold;
   }
-
+  var nSteps = showOn ? SHOW_STEPS : 1;
+  var totalBins = showOn ? BIN_TOTAL : NBIN;
+  for (var s2 = 0; s2 < nSteps; s2++){
+    for (var b0 = 0; b0 < NBIN; b0++){
+      var cAt0 = (b0 / 8) | 0;
+      var a0 = clamp(((b0 % 8 + 0.55) / 8) * 1.05 * br * COL_MUL[cAt0], 0, 1);
+      var cell = s2 * NBIN + b0;
+      binCols[cell] = 'rgba(' + showPal[s2][cAt0] + ',' + a0.toFixed(3) + ')';
+      reflCols[cell] = 'rgba(' + showPal[s2][cAt0] + ',' + (a0 * 0.46).toFixed(3) + ')';
+    }
+  }
   counts.fill(0);
   var refl = state.refl > 0;
   for (var i = 0; i < n; i++){
@@ -1234,14 +1285,28 @@ function drawParticles(tSec){
     }
     var bb = (eff * 6.0) | 0;
     if (bb > 7) bb = 7; else if (bb < 0) bb = 0;
-    var bi = colA[i] * 8 + bb;
+    var bi;
+    if (showOn){
+      var hh = py[i] + 0.5; if (hh < 0) hh = 0; else if (hh > 1) hh = 1;
+      var ff = clamp((show.frontH - hh) / SHOW_BAND + 0.5, 0, 1);
+      ff = ff * ff * (3 - 2 * ff);
+      var st = (ff * (SHOW_STEPS - 1) + 0.5) | 0;
+      if (st > SHOW_STEPS - 1) st = SHOW_STEPS - 1;
+      if (!reduced){
+        var dd = hh - show.frontH; if (dd < 0) dd = -dd;
+        if (dd < 0.09) eff *= 1 + 0.55 * (1 - dd / 0.09);
+      }
+      bi = st * NBIN + colA[i] * 8 + bb;
+    } else {
+      bi = colA[i] * 8 + bb;
+    }
     bin[i] = bi;
     counts[bi]++;
     if (refl) rsy[i] = baseY * 2 - sy;
   }
 
   var off = 0;
-  for (b = 0; b < NBIN; b++){ offs[b] = off; cursor[b] = off; off += counts[b]; }
+  for (var b = 0; b < totalBins; b++){ offs[b] = off; cursor[b] = off; off += counts[b]; }
   for (i = 0; i < n; i++) order[cursor[bin[i]]++] = i;
 
   ctx.globalCompositeOperation = 'lighter';
@@ -1250,8 +1315,8 @@ function drawParticles(tSec){
     rflc.save();
     rflc.setTransform(1, 0, 0, -0.6, 0, baseY * 0.6);
     rflc.globalCompositeOperation = 'lighter';
-    for (b = 0; b < NBIN; b++){
-      var c0 = offs[b], c1 = b < NBIN - 1 ? offs[b + 1] : n;
+    for (b = 0; b < totalBins; b++){
+      var c0 = offs[b], c1 = b < totalBins - 1 ? offs[b + 1] : n;
       if (c1 <= c0) continue;
       rflc.fillStyle = reflCols[b];
       for (var k = c0; k < c1; k++){
@@ -1267,8 +1332,8 @@ function drawParticles(tSec){
     rflc.setTransform(1, 0, 0, 1, 0, 0);
   }
 
-  for (b = 0; b < NBIN; b++){
-    var d0 = offs[b], d1 = b < NBIN - 1 ? offs[b + 1] : n;
+  for (b = 0; b < totalBins; b++){
+    var d0 = offs[b], d1 = b < totalBins - 1 ? offs[b + 1] : n;
     if (d1 <= d0) continue;
     ctx.fillStyle = binCols[b];
     for (var j = d0; j < d1; j++){
@@ -1294,9 +1359,31 @@ function projPoint(x, y, z){
   return { x: layout.cx + x1 * s * layout.S, y: layout.cy - y2 * s * layout.S, s: s };
 }
 
+/* 变色秀期间灯带用的竖向渐变：光浪上方旧金、下方新金，带内平滑过渡 */
+function goldWaveGradient(alpha){
+  var topY = layout.cy - 0.5 * layout.S * (FOCAL / CAM);
+  var botY = layout.baseScreen;
+  var grd = ctx.createLinearGradient(0, topY, 0, botY);
+  var A = show.fromT, B = show.toT;
+  var gF = 1 - show.frontH;
+  var st = [[0, showMixAt(1)],
+            [clamp(gF - SHOW_BAND * 0.5, 0, 1), 0],
+            [clamp(gF, 0, 1), 0.5],
+            [clamp(gF + SHOW_BAND * 0.5, 0, 1), 1],
+            [1, showMixAt(0)]];
+  st.sort(function(a, b){ return a[0] - b[0]; });
+  var prev = -1;
+  for (var i = 0; i < st.length; i++){
+    if (st[i][0] - prev < 0.002) continue;
+    prev = st[i][0];
+    grd.addColorStop(st[i][0], 'rgba(' + mixRGB(A.gold, B.gold, st[i][1]) + ',' + alpha.toFixed(3) + ')');
+  }
+  return grd;
+}
 function drawGarland(tSec){
   if (!state.garland) return;
-  var T = curT();
+  var T = THEMES[state.theme];
+  var showOn = show.on && show.fromT && show.toT;
   var G = GARLAND, n = G.n, pts = G.pts;
   var gx = G._gx || (G._gx = new Float32Array(n));
   var gy = G._gy || (G._gy = new Float32Array(n));
@@ -1316,8 +1403,8 @@ function drawGarland(tSec){
   var bands = [[0.70, 0.84, 0.10], [0.84, 0.93, 0.30], [0.93, 1.30, 0.50]];
   for (var bi = 0; bi < 3; bi++){
     var lo = bands[bi][0], hi = bands[bi][1], al = bands[bi][2] * clamp(state.bright, 0.4, 1.6);
-    strokeBand(gx, gy, gs, lo, hi, 11.5, 'rgba(' + T.gold + ',' + (al * 0.10).toFixed(3) + ')');
-    strokeBand(gx, gy, gs, lo, hi, 4.6, 'rgba(' + T.gold + ',' + (al * 0.46).toFixed(3) + ')');
+    strokeBand(gx, gy, gs, lo, hi, 11.5, showOn ? goldWaveGradient(al * 0.10) : 'rgba(' + T.gold + ',' + (al * 0.10).toFixed(3) + ')');
+    strokeBand(gx, gy, gs, lo, hi, 4.6, showOn ? goldWaveGradient(al * 0.46) : 'rgba(' + T.gold + ',' + (al * 0.46).toFixed(3) + ')');
     strokeBand(gx, gy, gs, lo, hi, 1.7, 'rgba(255,244,214,' + (al * 0.72).toFixed(3) + ')');
   }
 
@@ -1376,9 +1463,9 @@ function drawOrnaments(tSec){
   ornProj.sort(function(a, b){ return a.s - b.s; });
 
   ctx.globalCompositeOperation = 'source-over';
-  var Tn = curT();
   for (var k = 0; k < ornProj.length; k++){
     var q = ornProj[k], oo = list[q.i];
+    var Tn = themeAtH(oo.y + 0.5);
     var r = Math.max(2, q.r);
     var alpha = clamp((q.s - 0.70) * 2.6, 0.35, 1);
     if (introOn) alpha *= darkPhase ? 0.16 : 0.35 + 0.65 * clamp((kick - oo.at) / 0.06, 0, 1);
@@ -1572,7 +1659,7 @@ function drawBell(g, x, y, r, rgb){
 
 function drawStar(tSec){
   if (!STAR) return;
-  var T = curT();
+  var T = themeAtH(0.995);
   var pulse = 0.86 + 0.14 * Math.sin(tSec * 1.5);
   // 点火强度：igniteT 由 3.2 衰到 0，刚点火时 ig=1，之后回到 0
   var ig = clamp(igniteT / 3.2, 0, 1);
@@ -2035,11 +2122,19 @@ introHint.addEventListener('click', function(e){
 });
 
 /* ============================================================
-   8c. 变色秀（方案 C3）：平滑渐变 + 光浪扫树 + 树顶星收尾
+   8c. 变色秀（方案 C3）：光浪自下而上扫树，扫到哪颗就换成哪种颜色
    ============================================================ */
 var SHOW_INTERVAL = 2.2;   // 每段换色时长（秒）
-var SHOW_WAVE_DUR = 0.95;  // 光浪从树脚扫到树顶的时长（秒）
-var show = { on:false, keys:[], fromT:null, toT:null, mixed:null, k:0, t:0, waveP:0, pop:0, popped:false, orig:null };
+var SHOW_WAVE_DUR = 1.6;   // 光浪从树脚扫到树顶的时长（秒）
+var SHOW_BAND = 0.12;      // 过渡软带高度（占树高比例）
+var show = { on:false, keys:[], fromT:null, toT:null, k:0, t:0, waveP:0, frontH:-0.06, pop:0, popped:false, orig:null };
+var SHOW_DUST = (function(){
+  var r = mkRnd(7721), a = [];
+  for (var i = 0; i < 34; i++){
+    a.push({ u: r() * 2 - 1, ph: r(), sp: 0.55 + r() * 0.9, sz: 0.5 + r() * 1.3, tw: r() * TAU });
+  }
+  return a;
+})();
 
 function mixRGB(a, b, t){
   var A = a.split(','), B = b.split(',');
@@ -2083,7 +2178,19 @@ function mixTheme(A, B, t){
   };
 }
 function showEase(p){ return p * p * (3 - 2 * p); }
-function curT(){ return (show.on && show.mixed) ? show.mixed : THEMES[state.theme]; }
+/* 光浪前沿下方是新主题、上方是旧主题，带内平滑过渡；frontH 从树脚下方扫到树尖上方 */
+function showMixAt(h){
+  var f = clamp((show.frontH - h) / SHOW_BAND + 0.5, 0, 1);
+  return f * f * (3 - 2 * f);
+}
+function showProgress(){ return showEase(clamp(show.frontH, 0, 1)); }
+function themeAtH(h){
+  if (!show.on || !show.fromT || !show.toT) return THEMES[state.theme];
+  var f = showMixAt(h);
+  if (f <= 0) return show.fromT;
+  if (f >= 1) return show.toT;
+  return mixTheme(show.fromT, show.toT, f);
+}
 function showOrderFrom(key){
   var keys = Object.keys(THEMES), n = keys.length;
   var i = keys.indexOf(key); if (i < 0) i = 0;
@@ -2104,8 +2211,8 @@ function startShow(){
   show.keys = showOrderFrom(state.theme);
   show.fromT = THEMES[state.theme];
   show.toT = THEMES[show.keys[0]];
-  show.mixed = show.fromT;
-  show.k = 0; show.t = 0; show.waveP = 0; show.pop = 0; show.popped = false;
+  show.k = 0; show.t = 0; show.waveP = 0; show.frontH = -SHOW_BAND * 0.5;
+  show.pop = 0; show.popped = false;
   show.on = true;
   setAccentVars(show.fromT);
   setShowButton();
@@ -2113,9 +2220,9 @@ function startShow(){
 function stopShow(){
   if (!show.on) return;
   show.on = false;
-  show.mixed = null;
   show.pop = 0;
   show.waveP = 0;
+  show.frontH = -SHOW_BAND * 0.5;
   if (state.theme !== show.orig){
     state.theme = show.orig;
     syncShotState();
@@ -2138,55 +2245,132 @@ function showTick(dt){
     show.fromT = THEMES[seg === 0 ? show.orig : show.keys[seg - 1]];
     show.toT = THEMES[show.keys[seg]];
   }
-  var frac = (show.t - seg * SHOW_INTERVAL) / SHOW_INTERVAL;
-  var p = reduced ? 1 : showEase(clamp(frac, 0, 1));
-  show.mixed = reduced ? show.toT : mixTheme(show.fromT, show.toT, p);
   var wt = show.t - seg * SHOW_INTERVAL;
-  show.waveP = reduced ? 0 : clamp(wt / SHOW_WAVE_DUR, 0, 1);
-  if (!reduced && !show.popped && wt >= SHOW_WAVE_DUR * 0.92){
+  show.waveP = reduced ? 1 : clamp(wt / SHOW_WAVE_DUR, 0, 1);
+  show.frontH = show.waveP * (1 + SHOW_BAND) - SHOW_BAND * 0.5;
+  if (!reduced && !show.popped && show.waveP >= 0.96){
     show.popped = true;
     show.pop = 1;
   }
   show.pop = Math.max(0, show.pop - dt * 2.6);
-  setAccentVars(show.mixed);
+  setAccentVars(mixTheme(show.fromT, show.toT, showProgress()));
 }
 function drawShowWave(tSec){
   if (!show.on || reduced) return;
   var wp = show.waveP;
-  if (wp <= 0 || wp > 1.02) return;
+  if (wp <= 0 || wp >= 1.0001) return;
   var k = layout.S * (FOCAL / CAM);
   var cx = layout.cx;
-  var yW = layout.baseScreen - wp * k;   // 从树脚扫到树顶
-  var fade = clamp((1.06 - wp) / 0.18, 0, 1) * clamp(wp / 0.05, 0, 1);
-  var pulse2 = 0.88 + 0.12 * Math.sin((tSec || 0) * 26);
-  // 横向椭圆光晕，宽度跟随该高度的树半径
-  var R = R0 * Math.pow(1 - clamp(wp, 0, 1), 1.45) * (1 + 0.12 * Math.pow(1 - ((wp * 4.2) % 1), 1.5));
-  var rx = Math.max(46, R * k * 1.9 + 18);
-  var ry = Math.max(22, k * 0.11);
+  var frontH = show.frontH;
+  var yW = layout.baseScreen - frontH * k;
+  var fade = clamp((1.05 - wp) / 0.14, 0, 1) * clamp(wp / 0.05, 0, 1);
+  if (fade <= 0.001) return;
+  var pulse = 0.86 + 0.14 * Math.sin((tSec || 0) * 23);
+  var hc = clamp(frontH, 0, 1);
+  var R = coneR(hc) * k;
+  var rx = Math.max(34, R * 1.10 + 10);
+  var ry = Math.max(8, rx * 0.17);
+  var A = show.fromT, B = show.toT;
+  var waveK = showEase(clamp(wp, 0, 1));
+  var goldC = mixRGB(A.gold, B.gold, waveK);
+  var hiC = mixRGB(A.hi, B.hi, waveK);
+  var i;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  var rg = ctx.createRadialGradient(cx, yW, 0, cx, yW, rx);
-  rg.addColorStop(0, 'rgba(255,250,232,' + (0.72 * fade * pulse2).toFixed(3) + ')');
-  rg.addColorStop(0.45, 'rgba(255,238,198,' + (0.36 * fade * pulse2).toFixed(3) + ')');
-  rg.addColorStop(0.8, 'rgba(255,228,175,' + (0.12 * fade).toFixed(3) + ')');
-  rg.addColorStop(1, 'rgba(255,224,170,0)');
+
+  // 1) 背景柔光晕
+  var haloR = rx * 1.5;
+  var rg = ctx.createRadialGradient(cx, yW, 0, cx, yW, haloR);
+  rg.addColorStop(0, 'rgba(' + goldC + ',' + (0.16 * fade * pulse).toFixed(3) + ')');
+  rg.addColorStop(0.5, 'rgba(' + goldC + ',' + (0.07 * fade * pulse).toFixed(3) + ')');
+  rg.addColorStop(1, 'rgba(' + goldC + ',0)');
   ctx.save();
   ctx.translate(cx, yW);
-  ctx.scale(1, ry / rx);
+  ctx.scale(1, (ry * 3.0) / haloR);
   ctx.fillStyle = rg;
   ctx.beginPath();
-  ctx.arc(0, 0, rx, 0, TAU);
+  ctx.arc(0, 0, haloR, 0, TAU);
   ctx.fill();
   ctx.restore();
-  // 浪头亮线（两端淡出）
-  var lw = rx * 0.95;
-  var lg = ctx.createLinearGradient(cx - lw, 0, cx + lw, 0);
-  lg.addColorStop(0, 'rgba(255,250,235,0)');
-  lg.addColorStop(0.5, 'rgba(255,253,242,' + (0.92 * fade * pulse2).toFixed(3) + ')');
-  lg.addColorStop(1, 'rgba(255,250,235,0)');
-  ctx.fillStyle = lg;
-  ctx.fillRect(cx - lw, yW - 1.5, lw * 2, 3.0);
+
+  // 2) 3D 光环：三层同心透视椭圆描边（宽金晕 / 中金环 / 白色亮芯）
+  var lw1 = Math.max(8, k * 0.040), lw2 = Math.max(3.5, k * 0.013), lw3 = Math.max(1.4, k * 0.005);
+  ctx.beginPath(); ctx.ellipse(cx, yW, rx, ry, 0, 0, TAU);
+  ctx.lineWidth = lw1; ctx.strokeStyle = 'rgba(' + goldC + ',' + (0.10 * fade * pulse).toFixed(3) + ')'; ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(cx, yW, rx, ry, 0, 0, TAU);
+  ctx.lineWidth = lw2; ctx.strokeStyle = 'rgba(' + goldC + ',' + (0.40 * fade * pulse).toFixed(3) + ')'; ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(cx, yW, rx, ry, 0, 0, TAU);
+  ctx.lineWidth = lw3; ctx.strokeStyle = 'rgba(255,252,242,' + (0.85 * fade * pulse).toFixed(3) + ')'; ctx.stroke();
+
+  // 3) 前缘左右两颗星芒
+  var glR = Math.max(9, k * 0.032);
+  ctx.globalAlpha = 0.85 * fade * pulse;
+  ctx.drawImage(spriteLight, cx - rx * 0.86 - glR, yW + ry * 0.12 - glR, glR * 2, glR * 2);
+  ctx.drawImage(spriteLight, cx + rx * 0.86 - glR, yW + ry * 0.12 - glR, glR * 2, glR * 2);
+  // 3b) 光环下缘的闪烁星点
+  for (var si = 0; si < 7; si++){
+    var sa = Math.PI * (0.10 + 0.135 * si);
+    var sxp = cx + Math.cos(sa) * rx;
+    var syp = yW + Math.sin(sa) * ry * 0.96;
+    var stw = 0.45 + 0.55 * Math.abs(Math.sin((tSec || 0) * (4.2 + si * 0.6) + si * 1.7));
+    var sr = Math.max(5, k * 0.014) * (0.7 + 0.5 * stw);
+    ctx.globalAlpha = 0.9 * fade * stw;
+    ctx.drawImage(spriteLight, sxp - sr, syp - sr, sr * 2, sr * 2);
+  }
+
+  // 4) 光环上方的两条横向波浪能量丝带（两端淡出）
+  var ribbonCol = 'rgba(' + hiC + ',';
+  for (var rb = 0; rb < 2; rb++){
+    var phase = rb * 2.1 + (tSec || 0) * (2.3 + rb * 0.7);
+    var amp = Math.max(3.2, ry * 0.36);
+    var pts = 26;
+    var x0 = cx - rx * 0.97, x1 = cx + rx * 0.97;
+    var gline = ctx.createLinearGradient(x0, 0, x1, 0);
+    gline.addColorStop(0, ribbonCol + '0)');
+    gline.addColorStop(0.22, ribbonCol + (0.34 * fade * pulse).toFixed(3) + ')');
+    gline.addColorStop(0.5, ribbonCol + (0.78 * fade * pulse).toFixed(3) + ')');
+    gline.addColorStop(0.78, ribbonCol + (0.34 * fade * pulse).toFixed(3) + ')');
+    gline.addColorStop(1, ribbonCol + '0)');
+    ctx.beginPath();
+    for (var pi = 0; pi <= pts; pi++){
+      var u = pi / pts, xx = x0 + (x1 - x0) * u;
+      var yy = yW + Math.sin(u * 11.3 + phase) * amp + Math.sin(u * 4.7 - phase * 0.6) * amp * 0.45
+               - (1.15 + rb * 0.95) * ry;
+      if (pi === 0) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
+    }
+    ctx.lineWidth = rb ? 1.2 : 1.8;
+    ctx.strokeStyle = gline;
+    ctx.stroke();
+  }
+
+  // 5) 光环下方一层很淡的新主题尾迹
+  var toGold = B.gold;
+  var tr = Math.max(34, rx * 1.0);
+  var trg = ctx.createRadialGradient(cx, yW + ry * 1.3, 0, cx, yW + ry * 1.3, tr);
+  trg.addColorStop(0, 'rgba(' + toGold + ',' + (0.14 * fade).toFixed(3) + ')');
+  trg.addColorStop(0.6, 'rgba(' + toGold + ',' + (0.05 * fade).toFixed(3) + ')');
+  trg.addColorStop(1, 'rgba(' + toGold + ',0)');
+  ctx.save();
+  ctx.translate(cx, yW + ry * 1.6);
+  ctx.scale(1, (k * 0.16) / tr);
+  ctx.fillStyle = trg;
+  ctx.beginPath(); ctx.arc(0, 0, tr, 0, TAU); ctx.fill();
   ctx.restore();
+
+  // 6) 上升的光尘
+  for (i = 0; i < SHOW_DUST.length; i++){
+    var d = SHOW_DUST[i];
+    var pr = ((tSec || 0) * 0.5 * d.sp + d.ph) % 1;
+    var dxp = cx + d.u * rx * 0.94 + Math.sin((tSec || 0) * 2.2 + d.tw) * 5;
+    var dyp = yW - ry * 0.4 - pr * k * 0.18 + d.u * ry * 0.5;
+    var da = (1 - pr) * (0.5 + 0.5 * Math.sin((tSec || 0) * 5 + d.tw)) * fade * 0.95;
+    if (da <= 0.01) continue;
+    var dr = 4 + d.sz * 7;
+    ctx.globalAlpha = Math.max(0, Math.min(1, da));
+    ctx.drawImage(spriteLight, dxp - dr, dyp - dr, dr * 2, dr * 2);
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
 }
 
 function render(dt){
@@ -2780,7 +2964,8 @@ function runSelftest(){
   var hit = ornProj.length ? hitIndexAt(ornProj[ornProj.length - 1].x, ornProj[ornProj.length - 1].y) : -1;
   chk('hit-test', hit >= 0, 'hit=' + hit);
   chk('no-errors', errCount === 0, 'err=' + errCount);
-  chk('bin-arrays', counts.length === NBIN && binCols.length === NBIN);
+  chk('bin-arrays', counts.length === NBIN * SHOW_STEPS && binCols.length === NBIN * SHOW_STEPS
+      && binCols[0].indexOf('rgba(') === 0);
   chk('cone-profile', coneR(1) < 0.006 && coneR(0.03) > 0.24, coneR(0.03).toFixed(3) + '/' + coneR(1).toFixed(3));
   chk('garland-on-cone', (function(){
     var safe = true;
@@ -2885,7 +3070,7 @@ function runSelftest(){
   chk('intro-curve', introCurveOk);
   chk('intro-skip', iActive && iLight && iDone);
 
-  // 变色秀（方案 C3）：调色插值 / 光浪 / 完整一轮后回到原主题
+  // 变色秀（方案 C3）：调色插值 / 光浪扫到哪变到哪 / 完整一轮后回到原主题
   chk('show-mix', mixRGB('0,0,0', '255,255,255', 0.5) === '128,128,128'
       && mixHex('#000000', '#ffffff', 0.5) === '#808080'
       && mixTheme(THEMES.ice, THEMES.gold, 0) === THEMES.ice
@@ -2894,20 +3079,26 @@ function runSelftest(){
   var showOrigThemes = state.theme;
   startShow();
   showTick(0.5);
-  var wMid = show.on && show.waveP > 0 && show.waveP < 1 && curT() !== THEMES[showOrigThemes];
-  showTick(0.25);
-  showTick(0.15);
-  var wTip = show.on && show.waveP >= 0.9 && show.pop > 0;
+  var wMid = show.on && show.waveP > 0 && show.waveP < 1
+      && showMixAt(0.1) > 0.98 && showMixAt(0.9) < 0.02
+      && themeAtH(0.1) === show.toT && themeAtH(0.9) === show.fromT
+      && themeAtH(0.1) !== THEMES[showOrigThemes];
+  showTick(1.0);
+  showTick(0.07);
+  var wTip = show.on && show.waveP >= 0.95 && show.pop > 0;
+  showTick(0.08);
+  var wDone = show.on && show.waveP >= 1 && themeAtH(0.95) === show.toT;
   stopShow();
-  var sStopped = !show.on && curT() === THEMES[state.theme] && showBtn.getAttribute('aria-pressed') === 'false';
-  chk('show-wave', wMid && wTip && sStopped);
+  var sStopped = !show.on && themeAtH(0.5) === THEMES[state.theme]
+      && showBtn.getAttribute('aria-pressed') === 'false';
+  chk('show-wave', wMid && wTip && wDone && sStopped);
   state.theme = showOrigThemes;
   startShow();
   var cycleOn = show.on && showBtn.getAttribute('aria-pressed') === 'true' && state.theme === showOrigThemes
       && show.keys.length === Object.keys(THEMES).length;
   var gd = 0;
   while (show.on && gd++ < 400) showTick(0.1);
-  var cycleEnd = !show.on && state.theme === showOrigThemes && curT() === THEMES[showOrigThemes]
+  var cycleEnd = !show.on && state.theme === showOrigThemes && themeAtH(0.5) === THEMES[showOrigThemes]
       && showBtn.getAttribute('aria-pressed') === 'false' && showBtn.textContent === '变色';
   chk('show-cycle', cycleOn && cycleEnd);
 
@@ -3121,7 +3312,8 @@ if (dbgQ && dbgQ.get('debug') === '1'){
       out.hover = hover ? { k: hover.k, i: hover.i } : null;
       out.intro = { enabled: intro.enabled, phase: intro.phase, t: +intro.t.toFixed(2), wait: +intro.wait.toFixed(2), hint: !introHint.hidden };
       out.show = { on: show.on, key: show.toT ? show.toT.key : null, k: show.k, t: +show.t.toFixed(2),
-        wave: +show.waveP.toFixed(2), pop: +show.pop.toFixed(2), total: show.keys.length };
+        wave: +show.waveP.toFixed(2), frontH: +show.frontH.toFixed(3), pop: +show.pop.toFixed(2), total: show.keys.length,
+        from: show.fromT ? show.fromT.tree : null, to: show.toT ? show.toT.tree : null };
       return out;
     },
     state: function(){ return state; },
