@@ -1871,15 +1871,14 @@ function drawTitle(tSec){
   ctx.globalAlpha = a;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  try { ctx.letterSpacing = '0.16em'; } catch (e){}
 
   ctx.shadowColor = 'rgba(0,0,0,0.60)';
   ctx.shadowBlur = 24;
   ctx.fillStyle = 'rgba(236,244,253,0.94)';
   // 标题按容器宽度自适应，窄屏不溢出
-  var maxW = Math.min(W - 48, 720);
-  var fsz = Math.round(clamp(H * 0.044, 18, 46));
-  var fam = '600 {S}px Georgia,"Times New Roman","Songti SC",serif';
+  var maxW = Math.min(W - 48, 760);
+  var fsz = Math.round(clamp(H * 0.074, 28, 78));
+  var fam = 'italic 400 {S}px "Edwardian Script ITC","Brush Script MT","French Script MT","Segoe Script","Lucida Handwriting",cursive';
   ctx.font = fam.replace('{S}', fsz);
   var guard = 0;
   while (fsz > 13 && ctx.measureText('Merry Christmas').width > maxW && guard++ < 24){
@@ -1887,12 +1886,6 @@ function drawTitle(tSec){
     ctx.font = fam.replace('{S}', fsz);
   }
   ctx.fillText('Merry Christmas', cxT, cy);
-
-  ctx.shadowBlur = 18;
-  ctx.globalAlpha = a * 0.88;
-  ctx.fillStyle = 'rgba(236,244,253,0.78)';
-  ctx.font = '400 ' + Math.round(clamp(H * 0.0175, 11, 19)) + 'px "PingFang SC","Microsoft YaHei",sans-serif';
-  ctx.fillText('圣 诞 快 乐 · 2026', cxT, cy + Math.round(clamp(H * 0.046, 24, 48)));
 
   ctx.restore();
 }
