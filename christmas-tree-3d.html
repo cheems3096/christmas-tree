@@ -118,7 +118,7 @@
   body.intro .panel{opacity:0;transform:translateY(14px);pointer-events:none}
   body.intro .open-panel{display:none}
   .intro-hint{
-    position:fixed;left:50%;bottom:11%;transform:translateX(-50%);z-index:2;
+    position:fixed;left:var(--tree-x,50%);bottom:11%;transform:translateX(-50%);z-index:2;
     padding:11px 24px;border-radius:999px;cursor:pointer;
     color:var(--ink);font:inherit;font-size:13.5px;letter-spacing:.22em;
     background:rgba(8,16,30,.55);border:1px solid rgba(140,180,220,.30);
@@ -132,7 +132,7 @@
   @keyframes introHint{0%,100%{opacity:.45}50%{opacity:1}}
 
   .wish{
-    position:fixed;left:var(--wish-x,50%);bottom:92px;transform:translate(-50%,14px);
+    position:fixed;left:var(--tree-x,50%);bottom:92px;transform:translate(-50%,14px);
     width:min(520px,calc(100vw - 48px));padding:16px 20px 13px;border-radius:16px;
     background:rgba(8,14,26,.82);border:1px solid rgba(140,180,220,.22);
     box-shadow:0 30px 80px -40px rgba(0,0,0,.8),inset 0 1px 0 rgba(255,255,255,.08);
@@ -408,7 +408,7 @@ function computeLayout(){
   layout.S = S;
   layout.cx = availW * 0.5;
   layout.cy = cy;
-  document.documentElement.style.setProperty('--wish-x', layout.cx + 'px');
+  document.documentElement.style.setProperty('--tree-x', layout.cx + 'px');
 }
 
 /* ============================================================
