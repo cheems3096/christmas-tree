@@ -81,7 +81,7 @@
   .switch input:checked{background:var(--accent)}
   .switch input:checked::after{transform:translateX(17px)}
 
-  .actions{display:flex;gap:6px;align-items:center}
+  .actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
   .actions button{
     flex:1;padding:9px 3px;border-radius:11px;cursor:pointer;font:inherit;font-size:12px;letter-spacing:0;white-space:nowrap;
     color:var(--ink);background:rgba(14,28,48,.55);border:1px solid var(--line);
@@ -90,6 +90,18 @@
   .actions button:hover{border-color:var(--accent);background:rgba(28,48,74,.8)}
   .actions button:active{transform:translateY(1px)}
   .actions button[aria-pressed=true]{background:linear-gradient(120deg,var(--accent),#bfe9ff);color:#06121e;font-weight:700;border-color:transparent}
+  .perf{display:flex;flex-direction:column;gap:6px}
+  .perf[hidden]{display:none}
+  .perf-row{display:flex;gap:6px}
+  .perf-row[hidden]{display:none}
+  .perf-row button{
+    flex:1;padding:8px 4px;border-radius:10px;cursor:pointer;font:inherit;font-size:12px;letter-spacing:0;white-space:nowrap;
+    color:var(--ink);background:rgba(14,28,48,.55);border:1px solid var(--line);
+    transition:border-color .18s,background .18s,transform .12s;
+  }
+  .perf-row button:hover{border-color:var(--accent);background:rgba(28,48,74,.8)}
+  .perf-row button:active{transform:translateY(1px)}
+  .perf-row button[aria-pressed=true]{background:linear-gradient(120deg,var(--accent),#bfe9ff);color:#06121e;font-weight:700;border-color:transparent}
   .hint{margin:0;color:rgba(150,180,210,.6);font-size:11px;letter-spacing:.2px;text-align:center}
   .hint kbd{font:inherit;color:#bfe0ff;background:rgba(120,160,220,.14);border:1px solid var(--line);border-radius:5px;padding:0 5px}
   #adaptNote{color:var(--accent);font-weight:600}
@@ -182,6 +194,14 @@
     <button id="btnShot" type="button">存图</button>
     <button id="btnHide" type="button">收起</button>
     <button id="btnWish" type="button">写愿望</button>
+    <button id="btnPerf" type="button" aria-pressed="false" title="性能：自动降档 / 手动挡位">性能</button>
+  </div>
+  <div class="perf" id="perfPop" hidden>
+    <div class="perf-row" id="perfMode">
+      <button id="btnPerfAuto" type="button" aria-pressed="true" title="帧率低于 45fps 持续 3 秒自动降档">自动</button>
+      <button id="btnPerfManual" type="button" aria-pressed="false" title="手动选择性能挡位，不再自动降档">手动</button>
+    </div>
+    <div class="perf-row" id="perfLevels" hidden></div>
   </div>
   <p class="hint"><kbd>拖拽</kbd> 旋转 · <kbd>空格</kbd> 暂停 · <kbd>F</kbd> 全屏 · <kbd>H</kbd> 面板<span id="adaptNote"></span></p>
 </main>
@@ -1960,9 +1980,64 @@ function applyThemeVars(){
   setAccentVars(THEMES[state.theme]);
 }
 
+var perfOpen = false;
 function updateAdaptNote(){
   var el = document.getElementById('adaptNote');
-  if (el) el.textContent = adapt.level ? ' · 性能已降档 ' + adapt.level : '';
+  if (!el) return;
+  if (!adapt.enabled) el.textContent = ' · 手动挡位 ' + adapt.level;
+  else el.textContent = adapt.level ? ' · 自动降档 ' + adapt.level : '';
+}
+
+function syncPerfUI(){
+  var pop = document.getElementById('perfPop');
+  var btn = document.getElementById('btnPerf');
+  if (!pop || !btn) return;
+  pop.hidden = !perfOpen;
+  btn.setAttribute('aria-pressed', perfOpen ? 'true' : 'false');
+  var auto = document.getElementById('btnPerfAuto');
+  var man = document.getElementById('btnPerfManual');
+  if (auto) auto.setAttribute('aria-pressed', adapt.enabled ? 'true' : 'false');
+  if (man) man.setAttribute('aria-pressed', adapt.enabled ? 'false' : 'true');
+  var levels = document.getElementById('perfLevels');
+  if (levels){
+    levels.hidden = !(perfOpen && !adapt.enabled);
+    levels.querySelectorAll('button').forEach(function(b){
+      b.setAttribute('aria-pressed', parseInt(b.dataset.level, 10) === adapt.level ? 'true' : 'false');
+    });
+  }
+  updateAdaptNote();
+}
+
+function buildPerfUI(){
+  var levels = document.getElementById('perfLevels');
+  if (!levels) return;
+  levels.innerHTML = '';
+  ADAPT_LEVELS.forEach(function(a, i){
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.level = i;
+    b.textContent = i === 0 ? '标准' : '挡位 ' + i;
+    b.title = 'dpr ' + a.dpr + ' · 粒子 ' + Math.round(a.count * 100) + '%';
+    b.addEventListener('click', function(){
+      adapt.enabled = false;
+      adapt.slow = 0;
+      setAdaptLevel(i);
+    });
+    levels.appendChild(b);
+  });
+}
+
+function setAdaptMode(auto){
+  adapt.enabled = !!auto;
+  adapt.slow = 0;
+  if (adapt.enabled){
+    setAdaptLevel(0);
+  } else {
+    resize();
+    buildTree();
+    bgDirty = true;
+    syncPerfUI();
+  }
 }
 
 function setAdaptLevel(level){
@@ -1971,7 +2046,7 @@ function setAdaptLevel(level){
   resize();
   buildTree();
   bgDirty = true;
-  updateAdaptNote();
+  syncPerfUI();
 }
 
 function adaptTick(rawDt, now){
@@ -2903,6 +2978,13 @@ function applyParams(search){
   if (q.has('bench')) benchMode = (q.get('bench') !== '0');
   if (q.has('festive')) festive = (q.get('festive') !== '0');
   if (q.has('adapt')) adapt.enabled = (q.get('adapt') !== '0');
+  if (q.has('perf')){
+    var pl = parseInt(q.get('perf'), 10);
+    if (isFinite(pl)){
+      adapt.level = clamp(pl, 0, ADAPT_LEVELS.length - 1);
+      adapt.enabled = false;
+    }
+  }
   if (q.has('anim')) animParam = q.get('anim');
 }
 
@@ -3021,6 +3103,10 @@ function runSelftest(){
       && ADAPT_LEVELS[0].dpr > ADAPT_LEVELS[ADAPT_LEVELS.length - 1].dpr
       && ADAPT_LEVELS[0].count > ADAPT_LEVELS[ADAPT_LEVELS.length - 1].count
       && Math.min(ADAPT_LEVELS[1].dpr, 2) === 1.5);
+  var pAuto = document.getElementById('btnPerfAuto');
+  chk('perf-ui', !!document.getElementById('btnPerf') && !!document.getElementById('perfPop')
+      && document.querySelectorAll('#perfLevels button').length === ADAPT_LEVELS.length
+      && !!pAuto && pAuto.getAttribute('aria-pressed') === (adapt.enabled ? 'true' : 'false'));
 
   // 入场「点灯仪式」
   var introCurveOk = introReveal(0, 0) === 0 && introReveal(0.5, 2) === 1
@@ -3199,6 +3285,22 @@ document.getElementById('btnReset').addEventListener('click', function(){
   applyThemeVars();
 });
 document.getElementById('btnShot').addEventListener('click', saveImage);
+document.getElementById('btnPerf').addEventListener('click', function(){
+  perfOpen = !perfOpen;
+  syncPerfUI();
+  computeLayout();
+  bgDirty = true;
+});
+document.getElementById('btnPerfAuto').addEventListener('click', function(){
+  setAdaptMode(true);
+  computeLayout();
+  bgDirty = true;
+});
+document.getElementById('btnPerfManual').addEventListener('click', function(){
+  setAdaptMode(false);
+  computeLayout();
+  bgDirty = true;
+});
 
 function saveImage(){
   if (!canvas.toBlob) { alert('当前浏览器不支持导出'); return; }
@@ -3255,6 +3357,8 @@ buildOrnaments();
 buildGifts();
 buildSnow();
 buildPanel();
+buildPerfUI();
+syncPerfUI();
 computeLayout();   // 面板内容填充后重新量一次高度（移动端树要避开底部面板）
 ensureWishStar(false);   // 上次保存的愿望直接挂回树上
 if (!shot){
@@ -3288,7 +3392,7 @@ if (dbgQ && dbgQ.get('debug') === '1'){
       out.starPt = { x: Math.round(starProj.x), y: Math.round(starProj.y), r: +starProj.r.toFixed(2) };
       out.star = { n: STAR ? STAR.n : 0, tips: STAR ? STAR.tips.length : 0, faces: STAR ? STAR.faces : 0 };
       out.burst = burst ? { n: burst.sparks.length, x: Math.round(burst.x), y: Math.round(burst.y), t: +burst.t.toFixed(2) } : null;
-      out.adapt = { level: adapt.level, enabled: adapt.enabled, slow: +adapt.slow.toFixed(2) };
+      out.adapt = { level: adapt.level, enabled: adapt.enabled, slow: +adapt.slow.toFixed(2), open: perfOpen };
       out.fireworks = fireworks.length;
       out.rockets = rockets.length;
       out.festive = festive;
