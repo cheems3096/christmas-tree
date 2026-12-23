@@ -419,7 +419,6 @@ function drawAurora(tSec){
   var aurShow = (show && show.auroraMix > 0.001 && show.fromT && show.toT)
     ? mixTheme(show.fromT, show.toT, showProgress()) : null;
   var aurMix = aurShow ? show.auroraMix : 0;
-  var aurPop = show ? (show.pop || 0) : 0;
   var g = aurc;
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, aur.width, aur.height);
@@ -433,7 +432,7 @@ function drawAurora(tSec){
     var baseY = H * (b.y + Math.sin(t * 0.21 + i * 1.9) * 0.008);
     var amp = H * b.amp * (0.86 + 0.14 * Math.sin(t * b.breath + i * 2.1));
     var width = H * b.width;
-    var alpha = b.alpha * au * (0.82 + 0.18 * Math.sin(t * b.breath * 1.3 + i * 1.3)) * (1 + 0.5 * aurPop);
+    var alpha = b.alpha * au * (0.82 + 0.18 * Math.sin(t * b.breath * 1.3 + i * 1.3));
     if (alpha < 0.003) continue;
     var rgb = auroraBandRgb(i, aurShow, aurMix);
     var grd = g.createLinearGradient(0, baseY - width, 0, baseY + width);
