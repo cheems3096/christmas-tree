@@ -435,6 +435,7 @@ function auroraCurve(g, w, baseY, amp, phase, freq, tSec){
 function drawAurora(tSec){
   if (state.aurora <= 0.02 || aur.width < 2) return;
   var au = state.aurora;
+  var finA = 1 + 0.6 * (show.finale || 0);
   var t = reduced ? 0.6 : tSec;
   var aurShow = (show && show.auroraMix > 0.001 && show.fromT && show.toT)
     ? mixTheme(show.fromT, show.toT, showProgress()) : null;
@@ -452,7 +453,7 @@ function drawAurora(tSec){
     var baseY = H * (b.y + Math.sin(t * 0.21 + i * 1.9) * 0.008);
     var amp = H * b.amp * (0.86 + 0.14 * Math.sin(t * b.breath + i * 2.1));
     var width = H * b.width;
-    var alpha = b.alpha * au * (0.82 + 0.18 * Math.sin(t * b.breath * 1.3 + i * 1.3));
+    var alpha = b.alpha * au * finA * (0.82 + 0.18 * Math.sin(t * b.breath * 1.3 + i * 1.3));
     if (alpha < 0.003) continue;
     var rgb = auroraBandRgb(i, aurShow, aurMix);
     var grd = g.createLinearGradient(0, baseY - width, 0, baseY + width);
@@ -2266,7 +2267,10 @@ introHint.addEventListener('click', function(e){
 var SHOW_INTERVAL = 2.2;   // 每段换色时长（秒）
 var SHOW_WAVE_DUR = 1.6;   // 光浪从树脚扫到树顶的时长（秒）
 var SHOW_BAND = 0.12;      // 过渡软带高度（占树高比例）
-var show = { on:false, keys:[], fromT:null, toT:null, k:0, t:0, waveP:0, frontH:-0.06, pop:0, popped:false, orig:null, auroraMix:0 };
+var show = { on:false, keys:[], fromT:null, toT:null, k:0, t:0, waveP:0, frontH:-0.06, pop:0, popped:false, orig:null, auroraMix:0,
+  finale:0, camUser:false, zoom0:1, pitch0:0.06 };
+var showDust = [];        // 变色秀「星尘波前」粒子池
+var showDustAcc = 0;      // 波前撒尘的累积器
 
 function mixRGB(a, b, t){
   var A = a.split(','), B = b.split(',');
@@ -2355,6 +2359,70 @@ function showOrderFrom(key){
   for (var s = 1; s <= n; s++) out.push(keys[(i + s) % n]);
   return out;
 }
+// 星尘波前：在换色边界高度 h 的树面一圈撒 n 颗小光尘（0.6–1.1 秒寿命，轻轻上飘）
+function spawnShowDust(h, Td, n){
+  n = n || 1;
+  if (!Td) return;
+  var cols = [Td.star, Td.gold, '255,255,240', hexToRgbStr(Td.accent)];
+  for (var i = 0; i < n; i++){
+    var th = Math.random() * TAU;
+    var hi = clamp(h + (Math.random() - 0.5) * 0.05, 0, 1);
+    var ti = tierOf(hi);
+    var rad = tierR(hi, ti.k, ti.u) * (0.74 + Math.random() * 0.32);
+    showDust.push({
+      x: Math.cos(th) * rad, y: -0.5 + hi, z: Math.sin(th) * rad,
+      vx: (Math.random() - 0.5) * 0.09, vy: 0.05 + Math.random() * 0.10, vz: (Math.random() - 0.5) * 0.09,
+      life: 0, max: 0.6 + Math.random() * 0.5,
+      w: 1.0 + Math.random() * 1.9, col: cols[(Math.random() * cols.length) | 0]
+    });
+  }
+  if (showDust.length > 360) showDust.splice(0, showDust.length - 360);
+}
+function drawShowDust(dt){
+  if (!showDust.length) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (var i = showDust.length - 1; i >= 0; i--){
+    var d = showDust[i];
+    d.life += dt;
+    if (d.life >= d.max){ showDust.splice(i, 1); continue; }
+    d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+    var p = projPoint(d.x, d.y, d.z);
+    var ph = d.life / d.max;
+    var a = Math.sin(Math.PI * ph);
+    var tw2 = 0.72 + 0.28 * Math.sin(clock * 9 + i * 1.7);
+    var rr = d.w * (0.6 + 0.55 * a) * (0.7 + 0.35 * p.s);
+    ctx.globalAlpha = clamp(a * 0.95 * tw2, 0, 1);
+    ctx.fillStyle = 'rgb(' + d.col + ')';
+    ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, TAU); ctx.fill();
+    if (rr > 1.7){
+      ctx.fillRect(p.x - rr * 1.8, p.y - 0.45, rr * 3.6, 0.9);
+      ctx.fillRect(p.x - 0.45, p.y - rr * 1.8, 0.9, rr * 3.6);
+    }
+  }
+  ctx.restore();
+}
+// 结尾齐放：5 发主题配色烟花（错开发射）+ 极光提亮 0.3 秒 + 树顶星强闪
+function showFinaleFireworks(){
+  var Tp = (show.toT && show.on) ? show.toT : (show.toT || THEMES[state.theme]);
+  var cols = [Tp.star, Tp.gold, hexToRgbStr(Tp.accent), '255,244,214', Tp.warm];
+  for (var i = 0; i < 5; i++){
+    var tx = layout.cx + (i - 2) * layout.S * 0.19 + (Math.random() - 0.5) * layout.S * 0.10;
+    var ty = Math.max(H * 0.08, Math.min(starProj.y - H * 0.02, H * 0.12 + Math.random() * H * 0.10));
+    rockets.push({
+      x0: layout.cx + (Math.random() - 0.5) * layout.S * 0.35,
+      y0: layout.baseScreen - H * 0.02,
+      x1: tx, y1: ty,
+      t: -i * 0.16 - Math.random() * 0.08,
+      dur: 0.70 + Math.random() * 0.18,
+      col: cols[i % cols.length],
+      trail: []
+    });
+  }
+  show.finale = 1;
+  igniteT = Math.max(igniteT, 1.15);
+  snowBoost = Math.max(snowBoost, 2.4);
+}
 function setShowButton(){
   var b = document.getElementById('btnShow');
   if (!b) return;
@@ -2370,6 +2438,9 @@ function startShow(){
   show.toT = THEMES[show.keys[0]];
   show.k = 0; show.t = 0; show.waveP = 0; show.frontH = -SHOW_BAND * 0.5;
   show.pop = 0; show.popped = false;
+  show.finale = 0; show.camUser = false;
+  show.zoom0 = zoom; show.pitch0 = pitch;
+  showDust.length = 0; showDustAcc = 0;
   show.on = true;
   setAccentVars(show.fromT);
   setShowButton();
@@ -2380,6 +2451,11 @@ function stopShow(){
   show.pop = 0;
   show.waveP = 0;
   show.frontH = -SHOW_BAND * 0.5;
+  if (!show.camUser){
+    zoom = show.zoom0;
+    pitch = show.pitch0;
+    computeLayout();
+  }
   if (state.theme !== show.orig){
     state.theme = show.orig;
     syncShotState();
@@ -2395,6 +2471,7 @@ function showTick(dt){
   if (!show.on){
     if (show.pop > 0) show.pop = Math.max(0, show.pop - dt * 2.6);
     if (show.auroraMix > 0) show.auroraMix = Math.max(0, show.auroraMix - dt * 2.0);
+    if (show.finale > 0) show.finale = Math.max(0, show.finale - dt * 3.0);
     return;
   }
   show.auroraMix = Math.min(1, show.auroraMix + dt * 2.4);
@@ -2410,13 +2487,22 @@ function showTick(dt){
   var wt = show.t - seg * SHOW_INTERVAL;
   show.waveP = reduced ? 1 : clamp(wt / SHOW_WAVE_DUR, 0, 1);
   show.frontH = show.waveP * (1 + SHOW_BAND) - SHOW_BAND * 0.5;
+  if (!reduced && show.waveP > 0 && show.waveP < 0.995){
+    showDustAcc += dt * 95;
+    while (showDustAcc >= 1){
+      showDustAcc -= 1;
+      spawnShowDust(show.frontH, show.toT, 1);
+    }
+  }
   if (!reduced && !show.popped && show.waveP >= 0.96){
     show.popped = true;
     show.pop = 1;
     var Tp = themeAtH(0.995);
     spawnStarBurst(70, [Tp.star, Tp.gold, '255,255,240']);
+    if (seg === show.keys.length - 1) showFinaleFireworks();
   }
   show.pop = Math.max(0, show.pop - dt * 2.6);
+  if (show.finale > 0) show.finale = Math.max(0, show.finale - dt * 3.0);
   setAccentVars(mixTheme(show.fromT, show.toT, showProgress()));
 }
 function render(dt){
@@ -2447,6 +2533,7 @@ function render(dt){
   drawOrnaments(tSec);
   drawWishStar(tSec, dt);
   drawStar(tSec);
+  drawShowDust(dt);
   drawFireworks(dt);
   drawSnow(dt);
   drawTitle(tSec);
@@ -2494,8 +2581,19 @@ function updateCamera(dt){
     yaw += dragVX * dt;
     dragVX *= Math.pow(0.12, dt);
     if (Math.abs(dragVX) < 0.002) dragVX = 0;
-    var auto = state.spin > 0 ? clamp((idle - 1.4) / 1.4, 0, 1) : 0;
-    if (!paused) yaw += state.spin * 0.42 * dt * auto;
+    if (show.on && !show.camUser && !paused){
+      // 变色秀电影镜头：每段缓慢环绕 + 一轮一次慢推 + 略微压低仰角；用户一拖就让位
+      yaw += (0.25 / SHOW_INTERVAL) * dt;
+      var rd = SHOW_INTERVAL * Math.max(1, show.keys.length);
+      var cpz = clamp(show.t / rd, 0, 1);
+      var breathe = Math.sin(Math.PI * cpz);
+      zoom = clamp(show.zoom0 * (1 + 0.08 * breathe), 0.6, 1.8);
+      pitch = show.pitch0 - 0.03 * breathe;
+      computeLayout();
+    } else {
+      var auto = state.spin > 0 ? clamp((idle - 1.4) / 1.4, 0, 1) : 0;
+      if (!paused) yaw += state.spin * 0.42 * dt * auto;
+    }
     idle += dt;
   }
 }
@@ -2538,6 +2636,7 @@ canvas.addEventListener('pointermove', function(e){
     if (!dragging && !pinch && !introActive()) setHover(pickClickable(e.clientX, e.clientY));
   }
   if (pinch){
+    if (show.on) show.camUser = true;
     var d = pointerDist();
     if (d > 12){
       zoom = pinchTarget(d, pinch.d0, pinch.zoom0);
@@ -2549,6 +2648,7 @@ canvas.addEventListener('pointermove', function(e){
   var dx = e.clientX - lastX;
   var dy = e.clientY - lastY;
   lastX = e.clientX; lastY = e.clientY;
+  if (show.on) show.camUser = true;
   moved += Math.abs(dx) + Math.abs(dy);
   yaw += dx * 0.0062;
   pitch = clamp(pitch + dy * 0.0032, -0.22, 0.30);
@@ -2594,6 +2694,7 @@ canvas.addEventListener('pointerleave', function(){
 
 canvas.addEventListener('wheel', function(e){
   e.preventDefault();
+  if (show.on) show.camUser = true;
   zoom = clamp(zoom * (1 - e.deltaY * 0.0009), 0.6, 1.8);
   computeLayout();
 }, { passive:false });
@@ -3161,6 +3262,7 @@ function runSelftest(){
       && showBtn.getAttribute('aria-pressed') === 'false';
   chk('show-wave', wMid && wTip && wDone && sStopped);
   state.theme = showOrigThemes;
+  var rockets0 = rockets.length, fw0 = fireworks.length, burst0 = burst, igT0 = igniteT, snB0 = snowBoost;
   startShow();
   var cycleOn = show.on && showBtn.getAttribute('aria-pressed') === 'true' && state.theme === showOrigThemes
       && show.keys.length === Object.keys(THEMES).length;
@@ -3169,6 +3271,46 @@ function runSelftest(){
   var cycleEnd = !show.on && state.theme === showOrigThemes && themeAtH(0.5) === THEMES[showOrigThemes]
       && showBtn.getAttribute('aria-pressed') === 'false' && showBtn.textContent === '变色';
   chk('show-cycle', cycleOn && cycleEnd);
+  // 清掉自检模拟出来的星尘/结尾烟花，别污染真实画面
+  rockets.length = rockets0; fireworks.length = fw0; burst = burst0;
+  igniteT = igT0; snowBoost = snB0; show.finale = 0;
+  showDust.length = 0; showDustAcc = 0;
+
+  // 变色秀增强：星尘波前 / 电影镜头 / 结尾烟花齐放
+  var dust0 = showDust.length;
+  spawnShowDust(0.5, THEMES.ice, 4);
+  var dustOk = showDust.length === dust0 + 4 && showDust[showDust.length - 1].max > 0.5;
+  drawShowDust(0.016);
+  showDust.length = dust0;
+  chk('show-dust', dustOk);
+
+  var yaw0 = yaw, zoomS = zoom, pitchS = pitch, idleS = idle;
+  state.theme = showOrigThemes;
+  startShow();
+  show.t = SHOW_INTERVAL * show.keys.length / 2;
+  updateCamera(0.016);
+  var camOk = Math.abs(zoom - show.zoom0 * 1.08) < 0.002
+      && Math.abs(pitch - (show.pitch0 - 0.03)) < 0.002
+      && Math.abs(yaw - (yaw0 + (0.25 / SHOW_INTERVAL) * 0.016)) < 0.0005;
+  var yawM = yaw;
+  show.camUser = true;
+  idle = 0;
+  updateCamera(0.016);
+  camOk = camOk && yaw === yawM;
+  stopShow();
+  yaw = yaw0; zoom = zoomS; pitch = pitchS; computeLayout();
+  state.theme = showOrigThemes; applyThemeVars();
+  idle = idleS;
+  chk('show-cam', camOk);
+
+  var r0 = rockets.length, ig0 = igniteT, sb0 = snowBoost;
+  show.toT = THEMES.violet;
+  showFinaleFireworks();
+  var finOk = rockets.length === r0 + 5 && show.finale === 1 && igniteT > ig0 - 0.001
+      && rockets[r0].col === THEMES.violet.star;
+  rockets.length = r0;
+  show.finale = 0; igniteT = ig0; snowBoost = sb0;
+  chk('show-finale', finOk);
 
   var pre = document.getElementById('selftest');
   pre.hidden = false;
@@ -3278,6 +3420,7 @@ document.getElementById('btnShow').addEventListener('click', function(){
 });
 document.getElementById('btnReset').addEventListener('click', function(){
   if (show.on) stopShow();
+  showDust.length = 0; showDustAcc = 0; show.finale = 0;
   for (var k in DEFAULTS) state[k] = DEFAULTS[k];
   buildTree(); buildOrnaments(); buildSnow(); computeLayout();
   bgDirty = true;
@@ -3401,7 +3544,8 @@ if (dbgQ && dbgQ.get('debug') === '1'){
       out.show = { on: show.on, key: show.toT ? show.toT.key : null, k: show.k, t: +show.t.toFixed(2),
         wave: +show.waveP.toFixed(2), frontH: +show.frontH.toFixed(3), pop: +show.pop.toFixed(2), total: show.keys.length,
         from: show.fromT ? show.fromT.tree : null, to: show.toT ? show.toT.tree : null,
-        auroraMix: +show.auroraMix.toFixed(2) };
+        auroraMix: +show.auroraMix.toFixed(2), finale: +show.finale.toFixed(2),
+        camUser: show.camUser, dust: showDust.length };
       return out;
     },
     state: function(){ return state; },
@@ -3412,7 +3556,8 @@ if (dbgQ && dbgQ.get('debug') === '1'){
     introStarPop: introStarPop,
     finishIntro: finishIntro,
     startShow: startShow,
-    stopShow: stopShow
+    stopShow: stopShow,
+    showFinaleFireworks: showFinaleFireworks
   };
 }
 })();
