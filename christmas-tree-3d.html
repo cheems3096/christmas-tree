@@ -416,6 +416,10 @@ function drawAurora(tSec){
   if (state.aurora <= 0.02 || aur.width < 2) return;
   var au = state.aurora;
   var t = reduced ? 0.6 : tSec;
+  var aurShow = (show && show.auroraMix > 0.001 && show.fromT && show.toT)
+    ? mixTheme(show.fromT, show.toT, showProgress()) : null;
+  var aurMix = aurShow ? show.auroraMix : 0;
+  var aurPop = show ? (show.pop || 0) : 0;
   var g = aurc;
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, aur.width, aur.height);
@@ -429,12 +433,13 @@ function drawAurora(tSec){
     var baseY = H * (b.y + Math.sin(t * 0.21 + i * 1.9) * 0.008);
     var amp = H * b.amp * (0.86 + 0.14 * Math.sin(t * b.breath + i * 2.1));
     var width = H * b.width;
-    var alpha = b.alpha * au * (0.82 + 0.18 * Math.sin(t * b.breath * 1.3 + i * 1.3));
+    var alpha = b.alpha * au * (0.82 + 0.18 * Math.sin(t * b.breath * 1.3 + i * 1.3)) * (1 + 0.5 * aurPop);
     if (alpha < 0.003) continue;
+    var rgb = auroraBandRgb(i, aurShow, aurMix);
     var grd = g.createLinearGradient(0, baseY - width, 0, baseY + width);
-    grd.addColorStop(0, 'rgba(' + b.rgb + ',0)');
-    grd.addColorStop(0.5, 'rgba(' + b.rgb + ',' + alpha.toFixed(3) + ')');
-    grd.addColorStop(1, 'rgba(' + b.rgb + ',0)');
+    grd.addColorStop(0, 'rgba(' + rgb + ',0)');
+    grd.addColorStop(0.5, 'rgba(' + rgb + ',' + alpha.toFixed(3) + ')');
+    grd.addColorStop(1, 'rgba(' + rgb + ',0)');
     g.strokeStyle = grd;
     // 五层描边由宽到窄叠加，模拟柔光衰减
     var layers = [[1.80, 0.10], [1.40, 0.16], [1.00, 0.22], [0.64, 0.24], [0.32, 0.26]];
@@ -1384,11 +1389,12 @@ function goldWaveGradient(alpha){
 function drawGarland(tSec){
   if (!state.garland) return;
   var T = THEMES[state.theme];
-  var showOn = show.on && show.fromT && show.toT;
+  var showOn = show && show.on && show.fromT && show.toT;
   var G = GARLAND, n = G.n, pts = G.pts;
   var gx = G._gx || (G._gx = new Float32Array(n));
   var gy = G._gy || (G._gy = new Float32Array(n));
   var gs = G._gs || (G._gs = new Float32Array(n));
+  var gh = G._gh || (G._gh = new Float32Array(n));
   var i;
   var introOn = introActive();
   if (introOn && intro.phase === 'dark') return;
@@ -1398,6 +1404,7 @@ function drawGarland(tSec){
   for (i = 0; i < n; i++){
     var p = projPoint(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]);
     gx[i] = p.x; gy[i] = p.y; gs[i] = p.s;
+    gh[i] = pts[i * 3 + 1] + 0.5;
   }
 
   ctx.globalCompositeOperation = 'lighter';
@@ -1409,12 +1416,38 @@ function drawGarland(tSec){
     strokeBand(gx, gy, gs, lo, hi, 1.7, 'rgba(255,244,214,' + (al * 0.72).toFixed(3) + ')');
   }
 
+  // 变色秀：沿灯带螺旋追着光浪爬升的一段高亮（顺着灯带走的光，不是几何光环）
+  if (showOn && show.waveP > 0.001 && show.waveP < 0.995){
+    var lead = Math.round(clamp(show.frontH / 0.965, 0, 1) * (n - 1));
+    var span = Math.round(44 + 34 * Math.sin(show.waveP * Math.PI));
+    var k0 = Math.max(0, lead - span), k1 = Math.min(n - 1, lead);
+    var wf = clamp((0.995 - show.waveP) / 0.10, 0, 1);
+    if (k1 > k0){
+      ctx.beginPath();
+      for (var q2 = k0; q2 <= k1; q2++){
+        if (q2 === k0) ctx.moveTo(gx[q2], gy[q2]); else ctx.lineTo(gx[q2], gy[q2]);
+      }
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgb(255,244,214)';
+      ctx.globalAlpha = 0.14 * wf; ctx.lineWidth = 13; ctx.stroke();
+      ctx.globalAlpha = 0.46 * wf; ctx.lineWidth = 5.0; ctx.stroke();
+      ctx.globalAlpha = 0.88 * wf; ctx.lineWidth = 1.8; ctx.stroke();
+    }
+    var hk = clamp(lead, 0, n - 1);
+    var hr = (10 + 7 * gs[hk]) * (0.6 + 0.45 * wf);
+    ctx.globalAlpha = 0.88 * wf;
+    ctx.drawImage(spriteLight, gx[hk] - hr, gy[hk] - hr, hr * 2, hr * 2);
+    ctx.globalAlpha = 1;
+  }
+
   // 流动的光点
   var flow = tSec * 2.0 * state.gspeed;
   for (i = 0; i < n; i += 11){
     if (introOn && i > kEnd) continue;
     var a2 = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(flow - i * 0.22), 2);
-    var r = (2.6 + 1.7 * gs[i]) * (state.bright * 0.55 + 0.65);
+    var pulse = showOn ? waveGlowAt(gh[i], 0.06) : 0;
+    if (pulse > 0.01) a2 = clamp(a2 + pulse * 0.85, 0, 1);
+    var r = (2.6 + 1.7 * gs[i]) * (state.bright * 0.55 + 0.65) * (1 + 0.5 * pulse);
     ctx.globalAlpha = clamp(a2 * 0.8, 0, 1);
     ctx.drawImage(spriteLight, gx[i] - r, gy[i] - r, r * 2, r * 2);
   }
@@ -1467,13 +1500,15 @@ function drawOrnaments(tSec){
   for (var k = 0; k < ornProj.length; k++){
     var q = ornProj[k], oo = list[q.i];
     var Tn = themeAtH(oo.y + 0.5);
-    var r = Math.max(2, q.r);
+    // 变色秀：光浪扫过装饰球的瞬间，让它闪亮一下
+    var pulse = waveGlowAt(oo.y + 0.5, 0.07);
+    var r = Math.max(2, q.r) * (1 + 0.22 * pulse);
     var alpha = clamp((q.s - 0.70) * 2.6, 0.35, 1);
     if (introOn) alpha *= darkPhase ? 0.16 : 0.35 + 0.65 * clamp((kick - oo.at) / 0.06, 0, 1);
     var hov = hover && hover.k === 'orn' && hover.i === q.i ? 1 : 0;
-    var gr = r * (4.6 + 0.8 * hov);
+    var gr = r * (4.6 + 0.8 * hov + 0.9 * pulse);
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = alpha * (0.55 + 0.40 * hov);
+    ctx.globalAlpha = clamp(alpha * (0.55 + 0.40 * hov + 0.45 * pulse), 0, 1);
     ctx.drawImage(spriteLight, q.x - gr, q.y - gr, gr * 2, gr * 2);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = alpha;
@@ -2121,7 +2156,7 @@ introHint.addEventListener('click', function(e){
 var SHOW_INTERVAL = 2.2;   // 每段换色时长（秒）
 var SHOW_WAVE_DUR = 1.6;   // 光浪从树脚扫到树顶的时长（秒）
 var SHOW_BAND = 0.12;      // 过渡软带高度（占树高比例）
-var show = { on:false, keys:[], fromT:null, toT:null, k:0, t:0, waveP:0, frontH:-0.06, pop:0, popped:false, orig:null };
+var show = { on:false, keys:[], fromT:null, toT:null, k:0, t:0, waveP:0, frontH:-0.06, pop:0, popped:false, orig:null, auroraMix:0 };
 
 function mixRGB(a, b, t){
   var A = a.split(','), B = b.split(',');
@@ -2147,6 +2182,31 @@ function mixRGBArr(a, b, t){
     Math.round(a[1] + (b[1] - a[1]) * t),
     Math.round(a[2] + (b[2] - a[2]) * t)
   ];
+}
+function hexToRgbStr(hex){
+  var h = String(hex || '').replace('#', '');
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  var r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+  if (!isFinite(r)) r = 0;
+  if (!isFinite(g)) g = 0;
+  if (!isFinite(b)) b = 0;
+  return r + ',' + g + ',' + b;
+}
+/* 变色秀期间极光目标色：按主题取 warm / accent / gold，再按 auroraMix 从固定极光色渐入 */
+function auroraBandRgb(i, T, mix){
+  var base = AURORA_BANDS[i].rgb;
+  if (!T || mix <= 0) return base;
+  var target;
+  if (i === 0) target = T.warm;
+  else if (i === 1) target = hexToRgbStr(T.accent);
+  else target = T.gold;
+  return mixRGB(base, target, 0.72 * clamp(mix, 0, 1));
+}
+/* 光浪前沿的高斯光晕权重（灯带光点 / 装饰球被光浪扫到时闪亮） */
+function waveGlowAt(h, w){
+  if (!show || !show.on) return 0;
+  var d = h - show.frontH;
+  return Math.exp(-(d * d) / (2 * w * w));
 }
 function mixTheme(A, B, t){
   if (t <= 0) return A;
@@ -2214,6 +2274,9 @@ function stopShow(){
     state.theme = show.orig;
     syncShotState();
   }
+  // 让极光在淡出阶段继续朝着原主题色收尾
+  show.fromT = THEMES[state.theme] || THEMES.ice;
+  show.toT = show.fromT;
   applyThemeVars();
   setShowButton();
 }
@@ -2221,8 +2284,10 @@ function showTick(dt){
   if (dt <= 0) return;
   if (!show.on){
     if (show.pop > 0) show.pop = Math.max(0, show.pop - dt * 2.6);
+    if (show.auroraMix > 0) show.auroraMix = Math.max(0, show.auroraMix - dt * 2.0);
     return;
   }
+  show.auroraMix = Math.min(1, show.auroraMix + dt * 2.4);
   show.t += dt;
   var seg = Math.floor(show.t / SHOW_INTERVAL);
   if (seg >= show.keys.length){ stopShow(); return; }
@@ -2943,6 +3008,16 @@ function runSelftest(){
       && mixHex('#000000', '#ffffff', 0.5) === '#808080'
       && mixTheme(THEMES.ice, THEMES.gold, 0) === THEMES.ice
       && mixTheme(THEMES.ice, THEMES.gold, 1) === THEMES.gold);
+  // 方案二/四：光浪前沿追光与极光主题色
+  var aurOk = hexToRgbStr('#7fd8ff') === '127,216,255'
+      && auroraBandRgb(0, THEMES.gold, 1) === mixRGB(AURORA_BANDS[0].rgb, THEMES.gold.warm, 0.72)
+      && auroraBandRgb(0, null, 1) === AURORA_BANDS[0].rgb
+      && auroraBandRgb(1, THEMES.ice, 0) === AURORA_BANDS[1].rgb;
+  var showWasOn = show.on, showWasFront = show.frontH;
+  show.on = true; show.frontH = 0.5;
+  var pulseOk = waveGlowAt(0.5, 0.07) > 0.999 && waveGlowAt(0.9, 0.07) < 0.01;
+  show.on = showWasOn; show.frontH = showWasFront;
+  chk('show-aurora', aurOk && pulseOk);
   var showBtn = document.getElementById('btnShow');
   var showOrigThemes = state.theme;
   startShow();
@@ -2950,7 +3025,8 @@ function runSelftest(){
   var wMid = show.on && show.waveP > 0 && show.waveP < 1
       && showMixAt(0.1) > 0.98 && showMixAt(0.9) < 0.02
       && themeAtH(0.1) === show.toT && themeAtH(0.9) === show.fromT
-      && themeAtH(0.1) !== THEMES[showOrigThemes];
+      && themeAtH(0.1) !== THEMES[showOrigThemes]
+      && show.auroraMix > 0.5;
   showTick(1.0);
   showTick(0.07);
   var wTip = show.on && show.waveP >= 0.95 && show.pop > 0;
@@ -3181,7 +3257,8 @@ if (dbgQ && dbgQ.get('debug') === '1'){
       out.intro = { enabled: intro.enabled, phase: intro.phase, t: +intro.t.toFixed(2), wait: +intro.wait.toFixed(2), hint: !introHint.hidden };
       out.show = { on: show.on, key: show.toT ? show.toT.key : null, k: show.k, t: +show.t.toFixed(2),
         wave: +show.waveP.toFixed(2), frontH: +show.frontH.toFixed(3), pop: +show.pop.toFixed(2), total: show.keys.length,
-        from: show.fromT ? show.fromT.tree : null, to: show.toT ? show.toT.tree : null };
+        from: show.fromT ? show.fromT.tree : null, to: show.toT ? show.toT.tree : null,
+        auroraMix: +show.auroraMix.toFixed(2) };
       return out;
     },
     state: function(){ return state; },
