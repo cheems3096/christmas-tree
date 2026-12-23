@@ -327,12 +327,15 @@ var INTRO_SPEEDS = [1, 1.4, 1.8, 2.2]; // 性能降档时压缩入场时长
 var intro = { enabled: false, phase: 'done', t: 0, wait: 0, starPopped: false, doneT: 0 };
 
 var ADAPT_LEVELS = [
-  { dpr:2,    count:1.00 },
-  { dpr:1.5,  count:0.80 },
-  { dpr:1.25, count:0.62 },
-  { dpr:1,    count:0.46 }
+  { dpr:1.5,  count:1.00, refl:1, aurora:1, snow:1 },
+  { dpr:1.25, count:0.80, refl:0, aurora:1, snow:1 },
+  { dpr:1,    count:0.62, refl:0, aurora:0, snow:1 },
+  { dpr:1,    count:0.46, refl:0, aurora:0, snow:0.5 }
 ];
 var adapt = { level:0, enabled:true, slow:0 };
+function adaptLevel(){ return ADAPT_LEVELS[adapt.level] || ADAPT_LEVELS[0]; }
+function reflOn(){ return state.refl > 0 && adaptLevel().refl !== 0; }
+function auroraOn(){ return state.aurora > 0.02 && adaptLevel().aurora !== 0; }
 function isFestiveDay(d){
   var m = d.getMonth() + 1, day = d.getDate();
   return (m === 12 && (day === 24 || day === 25 || day === 31)) || (m === 1 && day === 1);
@@ -433,7 +436,7 @@ function auroraCurve(g, w, baseY, amp, phase, freq, tSec){
 }
 
 function drawAurora(tSec){
-  if (state.aurora <= 0.02 || aur.width < 2) return;
+  if (!auroraOn() || aur.width < 2) return;
   var au = state.aurora;
   var finA = 1 + 0.6 * (show.finale || 0);
   var t = reduced ? 0.6 : tSec;
@@ -824,7 +827,7 @@ function buildGifts(){
 var flakes = [];
 
 function buildSnow(){
-  var n = Math.round(190 * state.snowD);
+  var n = Math.round(190 * state.snowD * (adaptLevel().snow || 1));
   var rnd = Math.random;
   var list = [];
   for (var i = 0; i < n; i++){
@@ -1089,6 +1092,64 @@ function drawTreeBody(){
   drawTierRims();
 }
 
+/* 静态树体层：树干 + 实心树体 + 雪线 + 雪堆在普通状态下逐帧不变，
+   缓存成离屏位图，只在主题 / 亮度 / 缩放 / 布局 / DPR 变化时重画 */
+var staticCv = document.createElement('canvas');
+var staticCtx = staticCv.getContext('2d');
+var staticKey = '';
+var staticBox = { x:0, y:0, w:0, h:0 };
+
+function buildStaticTree(){
+  var k = layout.S * (FOCAL / CAM);
+  var pad = Math.max(8, k * 0.10);
+  var x0 = Math.max(0, Math.floor(layout.cx - 0.60 * k - pad));
+  var x1 = Math.min(W, Math.ceil(layout.cx + 0.60 * k + pad));
+  var y0 = Math.max(0, Math.floor(layout.cy - 0.60 * k - pad));
+  var y1 = Math.min(H, Math.ceil(layout.baseScreen + 0.14 * k + pad));
+  if (x1 - x0 < 2 || y1 - y0 < 2) return false;
+  var cw = Math.max(1, Math.ceil((x1 - x0) * dpr));
+  var ch = Math.max(1, Math.ceil((y1 - y0) * dpr));
+  if (staticCv.width !== cw || staticCv.height !== ch){ staticCv.width = cw; staticCv.height = ch; }
+  var g = staticCtx;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+  g.clearRect(0, 0, cw, ch);
+  g.setTransform(dpr, 0, 0, dpr, -x0 * dpr, -y0 * dpr);
+  var old = ctx;
+  ctx = g;
+  try {
+    drawMound();
+    drawTrunk();
+    drawTreeBody();
+  } finally {
+    ctx = old;
+  }
+  staticBox.x = x0; staticBox.y = y0; staticBox.w = x1 - x0; staticBox.h = y1 - y0;
+  return true;
+}
+
+function drawTreeStatic(){
+  if (introActive() || show.on){
+    // 入场 / 变色秀期间树体在逐帧变化，直接画
+    staticKey = '';
+    drawMound();
+    drawTrunk();
+    drawTreeBody();
+    return;
+  }
+  var key = [W, H, dpr, state.theme, Math.round(state.bright * 100),
+    layout.cx.toFixed(1), layout.cy.toFixed(1), layout.baseScreen.toFixed(1), layout.S.toFixed(1)].join('|');
+  if (key !== staticKey){
+    if (buildStaticTree()) staticKey = key;
+    else { drawMound(); drawTrunk(); drawTreeBody(); return; }
+  }
+  if (staticBox.w > 0){
+    ctx.drawImage(staticCv, 0, 0, staticCv.width, staticCv.height,
+      staticBox.x, staticBox.y, staticBox.w, staticBox.h);
+  }
+}
+
 /* 树干：从最底层裙摆下面露出来，棕色渐变 + 树皮竖纹 + 根部积雪 */
 function drawTrunk(){
   var cx = layout.cx, by = layout.baseScreen, S = layout.S;
@@ -1230,7 +1291,7 @@ function drawMound(){
 
 /* 倒影画在独立画布上，最后用渐变遮罩淡出，避免出现一坨深色团 */
 function prepareReflection(){
-  if (!(state.refl > 0)) return;
+  if (!reflOn()) return;
   var hh = Math.max(2, Math.ceil(H - layout.baseScreen));
   var ww = Math.max(2, Math.round(W));
   if (rfl.width !== ww || rfl.height !== hh){ rfl.width = ww; rfl.height = hh; }
@@ -1241,7 +1302,7 @@ function prepareReflection(){
 }
 
 function compositeReflection(){
-  if (!(state.refl > 0)) return;
+  if (!reflOn()) return;
   if (rfl.width < 2 || rfl.height < 2) return;
   rflc.save();
   rflc.setTransform(1, 0, 0, 1, 0, 0);
@@ -1252,11 +1313,51 @@ function compositeReflection(){
   grd.addColorStop(1, 'rgba(0,0,0,0)');
   rflc.fillStyle = grd;
   rflc.fillRect(0, 0, rfl.width, rfl.height);
+  // 横向也做一次渐隐，把倒影左右两侧的矩形边界揉进湖面
+  var k = layout.S * (FOCAL / CAM);
+  var hx0 = clamp((layout.cx - 0.62 * k) / W, 0, 1);
+  var hx1 = clamp((layout.cx - 0.32 * k) / W, 0, 1);
+  var hx2 = clamp((layout.cx + 0.32 * k) / W, 0, 1);
+  var hx3 = clamp((layout.cx + 0.62 * k) / W, 0, 1);
+  var hm = rflc.createLinearGradient(0, 0, rfl.width, 0);
+  hm.addColorStop(0, 'rgba(0,0,0,0)');
+  hm.addColorStop(hx0, 'rgba(0,0,0,0)');
+  hm.addColorStop(hx1, 'rgba(0,0,0,1)');
+  hm.addColorStop(hx2, 'rgba(0,0,0,1)');
+  hm.addColorStop(hx3, 'rgba(0,0,0,0)');
+  hm.addColorStop(1, 'rgba(0,0,0,0)');
+  rflc.fillStyle = hm;
+  rflc.fillRect(0, 0, rfl.width, rfl.height);
   rflc.restore();
   ctx.save();
   ctx.globalAlpha = 0.46;
   ctx.drawImage(rfl, 0, layout.baseScreen);
   ctx.restore();
+}
+
+/* 倒影镜像：从主画布按树干对称轴翻一段贴进 rfl，
+   代替逐粒子画倒影（26000 次 fillRect），把静态树、礼物和粒子倒影一次带上 */
+function mirrorReflection(){
+  if (!reflOn()) return;
+  if (rfl.width < 2 || rfl.height < 2) return;
+  var ww = rfl.width, hh = rfl.height;
+  var baseY = layout.baseScreen;
+  var k = layout.S * (FOCAL / CAM);
+  var x0 = Math.max(0, Math.round(layout.cx - 0.62 * k));
+  var x1 = Math.min(W, Math.round(layout.cx + 0.62 * k));
+  var srcH = Math.min(baseY, hh / 0.6);
+  if (x1 - x0 < 2 || srcH < 2) return;
+  var sx = Math.round(x0 * dpr), sw = Math.max(1, Math.round((x1 - x0) * dpr));
+  var sy = Math.round((baseY - srcH) * dpr), sh = Math.max(1, Math.round(srcH * dpr));
+  rflc.save();
+  rflc.setTransform(1, 0, 0, 1, 0, 0);
+  rflc.globalCompositeOperation = 'source-over';
+  rflc.globalAlpha = 1;
+  rflc.clearRect(0, 0, ww, hh);
+  rflc.setTransform(1, 0, 0, -0.6, 0, baseY * 0.6);
+  rflc.drawImage(canvas, sx, sy, sw, sh, x0, baseY - srcH, x1 - x0, srcH);
+  rflc.restore();
+  rflc.setTransform(1, 0, 0, 1, 0, 0);
 }
 
 function drawParticles(tSec){
@@ -1268,7 +1369,7 @@ function drawParticles(tSec){
   var S = layout.S, cx = layout.cx, cyc = layout.cy, baseY = layout.baseScreen;
   var n = P.n, px = P.x, py = P.y, pz = P.z, lvl = P.lvl, grp = P.grp;
   var colA = P.col;
-  var bin = P.bin, order = P.order, sxA = P.sx, syA = P.sy, ss = P.ss, rsy = P.rsy;
+  var bin = P.bin, order = P.order, sxA = P.sx, syA = P.sy, ss = P.ss;
 
   for (var g = 0; g < 16; g++){
     var ph = g & 3, lv = g >> 2;
@@ -1300,11 +1401,9 @@ function drawParticles(tSec){
       var a0 = clamp(((b0 % 8 + 0.55) / 8) * 1.05 * br * COL_MUL[cAt0], 0, 1);
       var cell = s2 * NBIN + b0;
       binCols[cell] = 'rgba(' + showPal[s2][cAt0] + ',' + a0.toFixed(3) + ')';
-      reflCols[cell] = 'rgba(' + showPal[s2][cAt0] + ',' + (a0 * 0.46).toFixed(3) + ')';
     }
   }
   counts.fill(0);
-  var refl = state.refl > 0;
   for (var i = 0; i < n; i++){
     var xw = px[i], yw = py[i], zw = pz[i];
     var x1 = xw * cyw - zw * syw;
@@ -1342,7 +1441,6 @@ function drawParticles(tSec){
     }
     bin[i] = bi;
     counts[bi]++;
-    if (refl) rsy[i] = baseY * 2 - sy;
   }
 
   var off = 0;
@@ -1350,27 +1448,6 @@ function drawParticles(tSec){
   for (i = 0; i < n; i++) order[cursor[bin[i]]++] = i;
 
   ctx.globalCompositeOperation = 'lighter';
-
-  if (refl){
-    rflc.save();
-    rflc.setTransform(1, 0, 0, -0.6, 0, baseY * 0.6);
-    rflc.globalCompositeOperation = 'lighter';
-    for (b = 0; b < totalBins; b++){
-      var c0 = offs[b], c1 = b < totalBins - 1 ? offs[b + 1] : n;
-      if (c1 <= c0) continue;
-      rflc.fillStyle = reflCols[b];
-      for (var k = c0; k < c1; k++){
-        var ii = order[k];
-        var depth = (baseY - syA[ii]) * 0.6;
-        if (depth < -2 || depth > H) continue;
-        var rw = 1.0 + (ss[ii] - 0.70) * 1.7;
-        var rx = sxA[ii] + Math.sin(depth * 0.075 + tSec * 1.8) * (1.0 + depth * 0.055);
-        rflc.fillRect(rx - rw * 0.5, syA[ii] - rw * 0.35, rw, rw * 0.7);
-      }
-    }
-    rflc.restore();
-    rflc.setTransform(1, 0, 0, 1, 0, 0);
-  }
 
   for (b = 0; b < totalBins; b++){
     var d0 = offs[b], d1 = b < totalBins - 1 ? offs[b + 1] : n;
@@ -1930,8 +2007,47 @@ function drawSnow(dt){
   ctx.globalCompositeOperation = 'source-over';
 }
 
+/* 标题缓存：字号/位置只在布局变化时变一次，之后每帧只按透明度贴图，省掉每帧 measureText 与阴影模糊 */
+var titleCv = document.createElement('canvas');
+var titleCtx = titleCv.getContext('2d');
+var titleKey = '';
+var titleBox = { x: 0, y: 0, w: 0, h: 0 };
+var TITLE_FAM = 'italic 400 {S}px "Edwardian Script ITC","Brush Script MT","French Script MT","Segoe Script","Lucida Handwriting",cursive';
+
+function buildTitleCache(){
+  var cyT = layout.titleY || H * 0.902;
+  var cxT = layout.cx;
+  var maxW = Math.min(W - 48, 760);
+  var fsz = Math.round(clamp(H * 0.074, 28, 78));
+  titleCtx.font = TITLE_FAM.replace('{S}', fsz);
+  var guard = 0;
+  while (fsz > 13 && titleCtx.measureText('Merry Christmas').width > maxW && guard++ < 24){
+    fsz -= 1;
+    titleCtx.font = TITLE_FAM.replace('{S}', fsz);
+  }
+  var textW = titleCtx.measureText('Merry Christmas').width;
+  var w = Math.ceil(Math.max(textW, Math.min(maxW, W - 48)) + 120);
+  var h = Math.ceil(fsz * 2.2 + 100);
+  titleCv.width = Math.max(1, Math.round(w * dpr));
+  titleCv.height = Math.max(1, Math.round(h * dpr));
+  var g = titleCtx;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.shadowColor = 'rgba(0,0,0,0.60)';
+  g.shadowBlur = 24;
+  g.fillStyle = 'rgba(236,244,253,0.94)';
+  g.font = TITLE_FAM.replace('{S}', fsz);
+  g.fillText('Merry Christmas', w / 2, h / 2);
+  titleBox.x = cxT;
+  titleBox.y = cyT;
+  titleBox.w = w;
+  titleBox.h = h;
+  titleKey = [W, H, dpr, Math.round(cxT), Math.round(cyT)].join('|');
+}
+
 function drawTitle(tSec){
-  var T = THEMES[state.theme];
   var a;
   if (intro.enabled){
     // 入场点灯仪式：标题等点亮结束再淡入
@@ -1942,27 +2058,11 @@ function drawTitle(tSec){
   if (a <= 0) return;
   if (layout.mobileFit) return;   // 竖屏面板打开时，标题交给面板头部
   var cy = layout.titleY || H * 0.902;
-  var cxT = layout.cx;
+  var key = [W, H, dpr, Math.round(layout.cx), Math.round(cy)].join('|');
+  if (key !== titleKey) buildTitleCache();
   ctx.save();
   ctx.globalAlpha = a;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  ctx.shadowColor = 'rgba(0,0,0,0.60)';
-  ctx.shadowBlur = 24;
-  ctx.fillStyle = 'rgba(236,244,253,0.94)';
-  // 标题按容器宽度自适应，窄屏不溢出
-  var maxW = Math.min(W - 48, 760);
-  var fsz = Math.round(clamp(H * 0.074, 28, 78));
-  var fam = 'italic 400 {S}px "Edwardian Script ITC","Brush Script MT","French Script MT","Segoe Script","Lucida Handwriting",cursive';
-  ctx.font = fam.replace('{S}', fsz);
-  var guard = 0;
-  while (fsz > 13 && ctx.measureText('Merry Christmas').width > maxW && guard++ < 24){
-    fsz -= 1;
-    ctx.font = fam.replace('{S}', fsz);
-  }
-  ctx.fillText('Merry Christmas', cxT, cy);
-
+  ctx.drawImage(titleCv, titleBox.x - titleBox.w / 2, titleBox.y - titleBox.h / 2, titleBox.w, titleBox.h);
   ctx.restore();
 }
 
@@ -2018,7 +2118,8 @@ function buildPerfUI(){
     b.type = 'button';
     b.dataset.level = i;
     b.textContent = i === 0 ? '标准' : '挡位 ' + i;
-    b.title = 'dpr ' + a.dpr + ' · 粒子 ' + Math.round(a.count * 100) + '%';
+    b.title = 'dpr ' + a.dpr + ' · 粒子 ' + Math.round(a.count * 100) + '%'
+      + (a.refl ? '' : ' · 倒影关') + (a.aurora ? '' : ' · 极光关') + (a.snow < 1 ? ' · 雪 50%' : '');
     b.addEventListener('click', function(){
       adapt.enabled = false;
       adapt.slow = 0;
@@ -2523,11 +2624,10 @@ function render(dt){
   ctx.restore();
 
   prepareReflection();
-  drawMound();
-  drawTrunk();
-  drawTreeBody();
+  drawTreeStatic();
   drawGifts(tSec);
   drawParticles(tSec);
+  mirrorReflection();
   compositeReflection();
   drawGarland(tSec);
   drawOrnaments(tSec);
@@ -3200,10 +3300,12 @@ function runSelftest(){
       && isFinite(fireworks[fireworks.length - 1].vx) && isFinite(fireworks[fireworks.length - 1].vy);
   fireworks.length = 0; rockets.length = 0; fwFlash = null;
   chk('fireworks', fwOk);
-  chk('fps-adapt', ADAPT_LEVELS.length >= 3
+  chk('fps-adapt', ADAPT_LEVELS.length >= 4
       && ADAPT_LEVELS[0].dpr > ADAPT_LEVELS[ADAPT_LEVELS.length - 1].dpr
       && ADAPT_LEVELS[0].count > ADAPT_LEVELS[ADAPT_LEVELS.length - 1].count
-      && Math.min(ADAPT_LEVELS[1].dpr, 2) === 1.5);
+      && ADAPT_LEVELS[0].refl === 1 && ADAPT_LEVELS[ADAPT_LEVELS.length - 1].refl === 0
+      && ADAPT_LEVELS[0].aurora === 1 && ADAPT_LEVELS[ADAPT_LEVELS.length - 1].aurora === 0
+      && Math.min(ADAPT_LEVELS[0].dpr, 2) === 1.5);
   var pAuto = document.getElementById('btnPerfAuto');
   chk('perf-ui', !!document.getElementById('btnPerf') && !!document.getElementById('perfPop')
       && document.querySelectorAll('#perfLevels button').length === ADAPT_LEVELS.length
