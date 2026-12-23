@@ -655,6 +655,13 @@ function coneR(h){
   return tierR(h, ti.k, ti.u);
 }
 
+// 灯带专用半径：沿平滑锥面盘旋，不跟随五层裙摆的层间锯齿，
+// 否则螺旋会在每层交界处突然向外折一下
+function garlandR(h){
+  if (h < 0) h = 0; else if (h > 1) h = 1;
+  return R0 * Math.pow(1 - h, 1.12) * 1.02 + 0.004;
+}
+
 function buildTree(){
   var n = Math.max(1200, Math.round(BASE_N * state.count * ADAPT_LEVELS[adapt.level].count));
   var rnd = mkRnd(9271);
@@ -722,7 +729,7 @@ function buildGarland(){
   var pts = new Float32Array((N + 1) * 3);
   for (var k = 0; k <= N; k++){
     var h = (k / N) * 0.965;          // 0 树底 → 接近树尖（留出星位）
-    var rad = coneR(h) * 1.02 + 0.004;
+    var rad = garlandR(h);
     var th = (k / N) * 4.2 * TAU;
     pts[k * 3]     = Math.cos(th) * rad;
     pts[k * 3 + 1] = -0.5 + h;
@@ -1040,9 +1047,16 @@ function drawTierRims(){
     var yc = cyc - (-0.5 + h) * k;
     var a = 0.26 * clamp(state.bright, 0.4, 1.4) * mDim;
     for (var pass = 0; pass < 2; pass++){
+      var aP = a * (pass ? 0.5 : 1);
+      // 雪线两端 alpha 渐隐，避免弧线在裙摆左右边缘硬切收口
+      var grd = ctx.createLinearGradient(cx - r, 0, cx + r, 0);
+      grd.addColorStop(0, 'rgba(' + T.hi + ',0)');
+      grd.addColorStop(0.18, 'rgba(' + T.hi + ',' + aP.toFixed(3) + ')');
+      grd.addColorStop(0.82, 'rgba(' + T.hi + ',' + aP.toFixed(3) + ')');
+      grd.addColorStop(1, 'rgba(' + T.hi + ',0)');
       ctx.beginPath();
       ctx.ellipse(cx, yc, r, r * 0.10, 0, 0.04 * Math.PI, 0.96 * Math.PI);
-      ctx.strokeStyle = 'rgba(' + T.hi + ',' + (a * (pass ? 0.5 : 1)).toFixed(3) + ')';
+      ctx.strokeStyle = grd;
       ctx.lineWidth = (pass ? 0.0038 : 0.011) * layout.S + 1;
       ctx.stroke();
     }
@@ -1407,9 +1421,15 @@ function drawGarland(tSec){
   }
 
   ctx.globalCompositeOperation = 'lighter';
-  var bands = [[0.70, 0.84, 0.10], [0.84, 0.93, 0.30], [0.93, 1.30, 0.50]];
-  for (var bi = 0; bi < 3; bi++){
-    var lo = bands[bi][0], hi = bands[bi][1], al = bands[bi][2] * clamp(state.bright, 0.4, 1.6);
+  // 按投影深度分档平滑渐隐：绕到背面的部分依然连续可见（更细更暗），
+  // 不会在裙摆边缘硬断
+  var sLo = 0.72, sHi = 1.02, depthBins = 10;
+  var bMul = clamp(state.bright, 0.4, 1.6);
+  for (var bi = 0; bi < depthBins; bi++){
+    var lo = sLo + (sHi - sLo) * bi / depthBins;
+    var hi = sLo + (sHi - sLo) * (bi + 1) / depthBins;
+    var df = 0.14 + 0.36 * (bi + 0.5) / depthBins;
+    var al = bMul * df;
     strokeBand(gx, gy, gs, lo, hi, 11.5, showOn ? goldWaveGradient(al * 0.10) : 'rgba(' + T.gold + ',' + (al * 0.10).toFixed(3) + ')');
     strokeBand(gx, gy, gs, lo, hi, 4.6, showOn ? goldWaveGradient(al * 0.46) : 'rgba(' + T.gold + ',' + (al * 0.46).toFixed(3) + ')');
     strokeBand(gx, gy, gs, lo, hi, 1.7, 'rgba(255,244,214,' + (al * 0.72).toFixed(3) + ')');
@@ -1460,15 +1480,16 @@ function drawGarland(tSec){
 
   function strokeBand(xs, ys, ss2, lo2, hi2, lw, style){
     ctx.beginPath();
-    var open = false;
     var lim = introOn ? kEnd : n;
-    for (var k = 0; k < lim; k++){
-      var ok = ss2[k] >= lo2 && ss2[k] < hi2;
-      if (ok){
-        if (!open){ ctx.moveTo(xs[k], ys[k]); open = true; }
-        else ctx.lineTo(xs[k], ys[k]);
-      } else {
-        open = false;
+    var runStart = -1;
+    for (var k = 0; k <= lim; k++){
+      var ok = k < lim && ss2[k] >= lo2 && ss2[k] < hi2;
+      if (ok && runStart < 0) runStart = Math.max(0, k - 1);
+      if (!ok && runStart >= 0){
+        var end = Math.min(lim - 1, k);
+        ctx.moveTo(xs[runStart], ys[runStart]);
+        for (var q = runStart + 1; q <= end; q++) ctx.lineTo(xs[q], ys[q]);
+        runStart = -1;
       }
     }
     ctx.lineWidth = lw;
@@ -2921,7 +2942,7 @@ function runSelftest(){
     for (var k = 0; k < GARLAND.n; k += 37){
       var x = GARLAND.pts[k * 3], y = GARLAND.pts[k * 3 + 1], z = GARLAND.pts[k * 3 + 2];
       var hh = y + 0.5;
-      if (Math.hypot(x, z) > coneR(hh) * 1.20 + 0.01) safe = false;
+      if (Math.abs(Math.hypot(x, z) - garlandR(hh)) > 0.002) safe = false;
     }
     return safe;
   })());
